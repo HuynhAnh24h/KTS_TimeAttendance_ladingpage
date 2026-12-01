@@ -3,6 +3,7 @@ const router = express.Router();
 const License = require('../models/License');
 const { generateLicenseKey, calculateExpireDate } = require('../services/licenseGenerator');
 const { generateVietQrUrl, DEFAULT_BANK } = require('../services/vietqrService');
+const { notifyNewOrder } = require('../services/notificationService');
 
 // Bảng giá niêm yết các gói bản quyền phân chia rõ ràng theo nhu cầu doanh nghiệp
 const PRICING_PLANS = {
@@ -201,6 +202,9 @@ router.post('/order', async (req, res) => {
     });
 
     await license.save();
+
+    // Gửi thông báo yêu cầu cấp phát License tới Admin
+    await notifyNewOrder(license, plan.name);
 
     // Sinh mã QR chuyển khoản VietQR chuẩn
     const transferMemo = `KTS ${orderCode} ${phone.slice(-4)}`;

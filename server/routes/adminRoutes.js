@@ -3,7 +3,13 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const License = require('../models/License');
 const Admin = require('../models/Admin');
+const Notification = require('../models/Notification');
 const { generateLicenseKey, calculateExpireDate, isCloudPackage } = require('../services/licenseGenerator');
+const {
+  notifyLicenseIssued,
+  notifyLicenseRenewed,
+  notifyLicenseRevoked
+} = require('../services/notificationService');
 const { requireAdmin, JWT_SECRET } = require('../middleware/auth');
 const { DEFAULT_BANK } = require('../services/vietqrService');
 
@@ -207,6 +213,7 @@ router.post('/licenses/create', async (req, res) => {
     });
 
     await license.save();
+    await notifyLicenseIssued(license, 'Admin tạo trực tiếp');
 
     res.status(201).json({
       success: true,
@@ -252,6 +259,7 @@ router.post('/licenses/:id/approve', async (req, res) => {
     license.activatedAt = new Date();
 
     await license.save();
+    await notifyLicenseIssued(license, 'Duyệt đơn & Cấp Key');
 
     res.json({
       success: true,
@@ -276,6 +284,7 @@ router.post('/licenses/:id/revoke', async (req, res) => {
 
     license.status = 'REVOKED';
     await license.save();
+    await notifyLicenseRevoked(license);
 
     res.json({ success: true, message: 'Đã thu hồi bản quyền này thành công', license });
   } catch (err) {
@@ -318,6 +327,7 @@ router.put('/licenses/:id/renew', async (req, res) => {
     license.activatedAt = new Date();
 
     await license.save();
+    await notifyLicenseRenewed(license);
 
     res.json({ success: true, message: 'Gia hạn bản quyền thành công!', license });
   } catch (err) {
@@ -333,6 +343,59 @@ router.delete('/licenses/:id', async (req, res) => {
   try {
     await License.findByIdAndDelete(req.params.id);
     res.json({ success: true, message: 'Đã xóa bản ghi thành công' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * GET /api/admin/notifications
+ * Lấy danh sách thông báo & các đơn đang chờ cấp phát License
+ */
+router.get('/notifications', async (req, res) => {
+  try {
+    const [notifications, unreadCount, pendingOrders] = await Promise.all([
+      Notification.find().sort({ createdAt: -1 }).limit(30),
+      Notification.countDocuments({ isRead: false }),
+      License.find({ status: 'PENDING' })
+        .sort({ createdAt: -1 })
+        .limit(20)
+        .select('_id orderCode customerName company phone email machineId packageType amount createdAt')
+    ]);
+
+    res.json({
+      success: true,
+      unreadCount,
+      pendingCount: pendingOrders.length,
+      pendingOrders,
+      notifications
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * PUT /api/admin/notifications/:id/read
+ * Đánh dấu 1 thông báo đã đọc
+ */
+router.put('/notifications/:id/read', async (req, res) => {
+  try {
+    await Notification.findByIdAndUpdate(req.params.id, { $set: { isRead: true } });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * PUT /api/admin/notifications/read-all
+ * Đánh dấu tất cả thông báo đã đọc
+ */
+router.put('/notifications/read-all', async (req, res) => {
+  try {
+    await Notification.updateMany({ isRead: false }, { $set: { isRead: true } });
+    res.json({ success: true, message: 'Đã đánh dấu tất cả thông báo là đã đọc' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

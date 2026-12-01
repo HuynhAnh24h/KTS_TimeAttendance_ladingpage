@@ -28,7 +28,10 @@ export const adminApi = {
   approveLicense: (id) => api.post(`/admin/licenses/${id}/approve`).then(r => r.data),
   revokeLicense: (id) => api.post(`/admin/licenses/${id}/revoke`).then(r => r.data),
   renewLicense: (id, data) => api.put(`/admin/licenses/${id}/renew`, data).then(r => r.data),
-  deleteLicense: (id) => api.delete(`/admin/licenses/${id}`).then(r => r.data)
+  deleteLicense: (id) => api.delete(`/admin/licenses/${id}`).then(r => r.data),
+  getNotifications: () => api.get('/admin/notifications').then(r => r.data),
+  markNotificationRead: (id) => api.put(`/admin/notifications/${id}/read`).then(r => r.data),
+  markAllNotificationsRead: () => api.put('/admin/notifications/read-all').then(r => r.data)
 };
 
 export const updatesApi = {

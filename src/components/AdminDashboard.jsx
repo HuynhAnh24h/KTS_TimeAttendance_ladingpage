@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Users,
   CheckCircle2,
@@ -20,10 +20,78 @@ import {
   Download,
   Send,
   AlertCircle,
-  FileText
+  FileText,
+  Bell,
+  BellRing,
+  Volume2,
+  VolumeX,
+  Mail,
+  MessageSquare,
+  X,
+  Cloud,
+  Lock,
+  CheckCheck
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { adminApi, updatesApi } from '../api/client';
+
+// Phát âm thanh "Ting" nhẹ bằng Web Audio API khi có đơn chờ cấp License mới
+function playNotificationSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.14);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.46);
+  } catch (_) {}
+}
+
+function formatRelativeTime(dateInput) {
+  if (!dateInput) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(dateInput).getTime()) / 1000));
+  if (diffSec < 60) return 'Vừa xong';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} giờ trước`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `${diffDay} ngày trước`;
+}
+
+function buildCustomerNoticeMessage(lic) {
+  if (!lic) return '';
+  const expText = lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn trọn đời' : lic.expireDate;
+  const cloudText = lic.hasCloud ? 'Có mở khóa Cloud & Đa Chi Nhánh (Pro)' : 'Bản Tiêu Chuẩn Nội Bộ (LAN)';
+  return [
+    `Kính gửi Anh/Chị ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''},`,
+    ``,
+    `Bản quyền phần mềm KTS TimeAttendance v2.0 của Anh/Chị đã được CẤP PHÁT thành công!`,
+    `- Mã đơn hàng: ${lic.orderCode}`,
+    `- Gói bản quyền: ${lic.packageType} (${cloudText})`,
+    `- Mã máy tính (HWID): ${lic.machineId}`,
+    `- Thời hạn sử dụng: ${expText}`,
+    ``,
+    `🔑 MÃ KÍCH HOẠT (LICENSE KEY):`,
+    `${lic.licenseKey}`,
+    ``,
+    `📌 Hướng dẫn kích hoạt:`,
+    `1. Mở phần mềm KTS TimeAttendance -> chọn mục "Bản Quyền".`,
+    `2. Dán toàn bộ chuỗi mã KTS-LIC... ở trên vào ô nhập Key và bấm "Kích Hoạt".`,
+    ``,
+    `Trân trọng cảm ơn Anh/Chị đã tin tưởng sử dụng KTS TimeAttendance!`
+  ].join('\n');
+}
 
 export default function AdminDashboard({ onBackToHome, onLogout }) {
   const [activeTab, setActiveTab] = useState('licenses'); // 'licenses' | 'releases'
@@ -91,8 +159,86 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
   });
   const [creating, setCreating] = useState(false);
 
-  const loadData = async () => {
-    setLoading(true);
+  // Notification Center & License Issuance Alert State
+  const [notifications, setNotifications] = useState([]);
+  const [pendingOrders, setPendingOrders] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [toastAlert, setToastAlert] = useState(null); // { type, title, message, order }
+  const [issuedLicenseModal, setIssuedLicenseModal] = useState(null); // License object vừa cấp phát
+  const [copiedNotice, setCopiedNotice] = useState(false);
+  const notifRef = useRef(null);
+  const prevPendingIdsRef = useRef(null);
+  const soundEnabledRef = useRef(true);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  // Đóng dropdown thông báo khi click ra ngoài
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (notifRef.current && !notifRef.current.contains(e.target)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const showToast = (toastObj) => {
+    setToastAlert(toastObj);
+  };
+
+  useEffect(() => {
+    if (!toastAlert) return;
+    const t = setTimeout(() => setToastAlert(null), 8000);
+    return () => clearTimeout(t);
+  }, [toastAlert]);
+
+  const loadNotifications = async (isPoll = false) => {
+    try {
+      const res = await adminApi.getNotifications();
+      if (!res?.success) return;
+
+      const list = res.notifications || [];
+      const pending = res.pendingOrders || [];
+      setNotifications(list);
+      setPendingOrders(pending);
+      setUnreadCount(res.unreadCount || 0);
+
+      const currentPendingIds = new Set(pending.map(p => p._id));
+      if (prevPendingIdsRef.current !== null && isPoll) {
+        const newlyArrived = pending.filter(p => !prevPendingIdsRef.current.has(p._id));
+        if (newlyArrived.length > 0) {
+          const newest = newlyArrived[0];
+          if (soundEnabledRef.current) {
+            playNotificationSound();
+          }
+          showToast({
+            type: 'warning',
+            title: `🔔 Có ${newlyArrived.length} đơn đăng ký mới cần cấp License!`,
+            message: `${newest.customerName}${newest.company ? ` (${newest.company})` : ''} • Gói ${newest.packageType} • ${Number(newest.amount || 0).toLocaleString('vi-VN')}đ`,
+            order: newest
+          });
+          if ('Notification' in window && Notification.permission === 'granted') {
+            new Notification(`Đơn chờ cấp License: ${newest.orderCode}`, {
+              body: `${newest.customerName} đăng ký gói ${newest.packageType} (${Number(newest.amount || 0).toLocaleString('vi-VN')}đ)`
+            });
+          }
+          // Làm mới bảng dữ liệu để đơn mới hiện ra ngay
+          loadData(true);
+        }
+      }
+      prevPendingIdsRef.current = currentPendingIds;
+    } catch (err) {
+      console.error('Lỗi tải thông báo admin:', err);
+    }
+  };
+
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [statsRes, listRes] = await Promise.all([
         adminApi.getStats(),
@@ -108,13 +254,32 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     } catch (err) {
       console.error('Lỗi tải dữ liệu admin:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
+    loadNotifications(false);
   }, [statusFilter, paymentFilter]);
+
+  // Tự động kiểm tra đơn đăng ký mới mỗi 15 giây
+  useEffect(() => {
+    const timer = setInterval(() => {
+      loadNotifications(true);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleMarkAllRead = async () => {
+    try {
+      await adminApi.markAllNotificationsRead();
+      setUnreadCount(0);
+      setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -126,12 +291,28 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     try {
       const res = await adminApi.approveLicense(id);
       if (res.success) {
-        confetti({ particleCount: 60, spread: 70, origin: { y: 0.5 } });
-        alert(`Đã cấp mã bản quyền thành công cho ${name}!`);
+        confetti({ particleCount: 75, spread: 80, origin: { y: 0.5 } });
+        setNotifOpen(false);
+        if (res.license) {
+          setIssuedLicenseModal({
+            ...res.license,
+            modalHeading: 'Cấp Phát License Key Thành Công!'
+          });
+        }
+        showToast({
+          type: 'success',
+          title: 'Đã cấp phát License Key thành công!',
+          message: `Khách hàng ${name} đã sẵn sàng kích hoạt phần mềm.`
+        });
         loadData();
+        loadNotifications(false);
       }
     } catch (err) {
-      alert('Lỗi: ' + (err.response?.data?.message || err.message));
+      showToast({
+        type: 'error',
+        title: 'Lỗi duyệt & cấp Key',
+        message: err.response?.data?.message || err.message
+      });
     }
   };
 
@@ -139,26 +320,58 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     if (!window.confirm(`Bạn có chắc muốn THU HỒI bản quyền của "${name}"?`)) return;
     try {
       await adminApi.revokeLicense(id);
+      showToast({
+        type: 'warning',
+        title: 'Đã thu hồi bản quyền',
+        message: `Bản quyền của ${name} đã được chuyển sang trạng thái THU HỒI.`
+      });
       loadData();
+      loadNotifications(false);
     } catch (err) {
-      alert('Lỗi: ' + (err.response?.data?.message || err.message));
+      showToast({
+        type: 'error',
+        title: 'Lỗi thu hồi',
+        message: err.response?.data?.message || err.message
+      });
     }
   };
 
   const handleRenew = async (id, name) => {
-    const choice = window.prompt(`Chọn thời gian gia hạn cho "${name}":\n1: Thêm 1 năm\n2: Nâng cấp Vĩnh Viễn\nNhập 1 hoặc 2:`, '1');
+    const choice = window.prompt(`Chọn thời gian gia hạn cho "${name}":\n1: Thêm 1 năm (Standard)\n2: Nâng cấp Vĩnh Viễn (Standard)\n3: Gia hạn Pro Cloud 1 Năm\n4: Nâng cấp Pro Cloud Vĩnh Viễn\nNhập 1, 2, 3 hoặc 4:`, '3');
     if (!choice) return;
 
     try {
+      let res;
       if (choice === '1') {
-        await adminApi.renewLicense(id, { months: 12, newPackageType: 'YEARLY' });
+        res = await adminApi.renewLicense(id, { months: 12, newPackageType: 'STANDARD_YEARLY' });
       } else if (choice === '2') {
-        await adminApi.renewLicense(id, { newPackageType: 'LIFETIME' });
+        res = await adminApi.renewLicense(id, { newPackageType: 'STANDARD_LIFETIME' });
+      } else if (choice === '3') {
+        res = await adminApi.renewLicense(id, { months: 12, newPackageType: 'PRO_YEARLY' });
+      } else if (choice === '4') {
+        res = await adminApi.renewLicense(id, { newPackageType: 'PRO_LIFETIME' });
+      } else {
+        return;
       }
-      alert('Gia hạn bản quyền thành công!');
+      if (res?.success && res.license) {
+        setIssuedLicenseModal({
+          ...res.license,
+          modalHeading: 'Gia Hạn & Cấp Lại License Thành Công!'
+        });
+      }
+      showToast({
+        type: 'success',
+        title: 'Gia hạn bản quyền thành công!',
+        message: `Đã cập nhật thời hạn và sinh Key mới cho ${name}.`
+      });
       loadData();
+      loadNotifications(false);
     } catch (err) {
-      alert('Lỗi: ' + (err.response?.data?.message || err.message));
+      showToast({
+        type: 'error',
+        title: 'Lỗi gia hạn',
+        message: err.response?.data?.message || err.message
+      });
     }
   };
 
@@ -167,8 +380,13 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     try {
       await adminApi.deleteLicense(id);
       loadData();
+      loadNotifications(false);
     } catch (err) {
-      alert('Lỗi: ' + (err.response?.data?.message || err.message));
+      showToast({
+        type: 'error',
+        title: 'Lỗi xóa bản ghi',
+        message: err.response?.data?.message || err.message
+      });
     }
   };
 
@@ -178,8 +396,19 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     try {
       const res = await adminApi.createLicense(newLicenseData);
       if (res.success) {
-        confetti({ particleCount: 70, spread: 80, origin: { y: 0.5 } });
+        confetti({ particleCount: 75, spread: 80, origin: { y: 0.5 } });
         setCreateModalOpen(false);
+        if (res.license) {
+          setIssuedLicenseModal({
+            ...res.license,
+            modalHeading: 'Tạo & Cấp Phát License Key Thành Công!'
+          });
+        }
+        showToast({
+          type: 'success',
+          title: 'Tạo & cấp phát Key thành công!',
+          message: `Đã cấp mã bản quyền cho ${newLicenseData.customerName}.`
+        });
         setNewLicenseData({
           customerName: '',
           phone: '',
@@ -192,9 +421,14 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
           notes: ''
         });
         loadData();
+        loadNotifications(false);
       }
     } catch (err) {
-      alert('Lỗi tạo key: ' + (err.response?.data?.message || err.message));
+      showToast({
+        type: 'error',
+        title: 'Lỗi tạo key',
+        message: err.response?.data?.message || err.message
+      });
     } finally {
       setCreating(false);
     }
@@ -206,8 +440,75 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     setTimeout(() => setCopiedKey(''), 2500);
   };
 
+  const copyCustomerNotice = (lic) => {
+    navigator.clipboard.writeText(buildCustomerNoticeMessage(lic));
+    setCopiedNotice(true);
+    setTimeout(() => setCopiedNotice(false), 2500);
+  };
+
+  const badgeCount = pendingOrders.length > 0 ? pendingOrders.length : unreadCount;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 p-4 sm:p-6 lg:p-8 animate-fadeIn">
+      {/* Floating Toast Alert */}
+      {toastAlert && (
+        <div className="fixed top-5 right-5 z-[60] max-w-md w-full animate-fadeIn">
+          <div
+            className={`p-4 rounded-2xl shadow-2xl border flex items-start gap-3 ${
+              toastAlert.type === 'success'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : toastAlert.type === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-rose-50 border-rose-300 text-rose-950'
+            }`}
+          >
+            <div className="shrink-0 mt-0.5">
+              {toastAlert.type === 'success' ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              ) : toastAlert.type === 'warning' ? (
+                <BellRing className="w-5 h-5 text-amber-600 animate-bounce" />
+              ) : (
+                <AlertCircle className="w-5 h-5 text-rose-600" />
+              )}
+            </div>
+            <div className="flex-1 text-xs space-y-1">
+              <p className="font-bold">{toastAlert.title}</p>
+              <p className="opacity-85 leading-relaxed">{toastAlert.message}</p>
+              {toastAlert.order && (
+                <div className="pt-1.5 flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      const ord = toastAlert.order;
+                      setToastAlert(null);
+                      handleApprove(ord._id, ord.customerName);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer shadow-sm"
+                  >
+                    Duyệt & Cấp Key Ngay
+                  </button>
+                  <button
+                    onClick={() => {
+                      setStatusFilter('PENDING');
+                      setActiveTab('licenses');
+                      setToastAlert(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold text-[11px] cursor-pointer"
+                  >
+                    Xem danh sách chờ
+                  </button>
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => setToastAlert(null)}
+              className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+            >
+              <X className="w-4 h-4 opacity-60" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Navbar */}
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200">
         <div className="flex items-center gap-3">
@@ -222,13 +523,206 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
             <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
               <ShieldCheck className="w-6 h-6 text-purple-600" /> Bảng Điều Khiển Quản Trị License
             </h1>
-            <p className="text-xs text-slate-500">Hệ thống tạo & quản lý bản quyền KTS TimeAttendance</p>
+            <p className="text-xs text-slate-500">Hệ thống tạo, thông báo & cấp phát bản quyền KTS TimeAttendance</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Nút bật/tắt âm thanh thông báo */}
           <button
-            onClick={loadData}
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              if (next) {
+                playNotificationSound();
+                if ('Notification' in window && Notification.permission === 'default') {
+                  Notification.requestPermission().catch(() => {});
+                }
+              }
+            }}
+            className={`p-2 rounded-xl border text-xs transition-colors shadow-sm cursor-pointer ${
+              soundEnabled
+                ? 'bg-white border-slate-200 text-purple-600 hover:bg-purple-50'
+                : 'bg-slate-100 border-slate-200 text-slate-400 hover:bg-slate-200'
+            }`}
+            title={soundEnabled ? 'Âm thanh thông báo đơn mới: Đang BẬT (nhấn để tắt)' : 'Âm thanh thông báo đơn mới: Đang TẮT (nhấn để bật)'}
+          >
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+
+          {/* Chuông Thông Báo Cấp Phát License */}
+          <div className="relative" ref={notifRef}>
+            <button
+              onClick={() => {
+                setNotifOpen(prev => !prev);
+                if (!notifOpen) loadNotifications(false);
+              }}
+              className={`relative px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer ${
+                badgeCount > 0
+                  ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+              title="Trung tâm thông báo cấp phát License"
+            >
+              {badgeCount > 0 ? (
+                <BellRing className="w-4 h-4 text-amber-600 animate-pulse" />
+              ) : (
+                <Bell className="w-4 h-4 text-slate-600" />
+              )}
+              <span className="hidden sm:inline">Thông báo</span>
+              {badgeCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
+                  {badgeCount > 99 ? '99+' : badgeCount}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div className="absolute right-0 mt-2 w-[360px] sm:w-[410px] bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-fadeIn">
+                {/* Header Dropdown */}
+                <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <BellRing className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-bold">Thông Báo Cấp Phát License</span>
+                  </div>
+                  {unreadCount > 0 && (
+                    <button
+                      onClick={handleMarkAllRead}
+                      className="text-[11px] text-amber-300 hover:text-amber-200 font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" /> Đã đọc tất cả
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-[440px] overflow-y-auto divide-y divide-slate-100">
+                  {/* Phần 1: Đơn chờ cấp phát ngay */}
+                  {pendingOrders.length > 0 && (
+                    <div className="p-3 bg-amber-50/70 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-amber-900">
+                        <span className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-amber-600" />
+                          Đang chờ cấp phát Key ({pendingOrders.length})
+                        </span>
+                        <button
+                          onClick={() => {
+                            setStatusFilter('PENDING');
+                            setActiveTab('licenses');
+                            setNotifOpen(false);
+                          }}
+                          className="text-amber-700 hover:underline cursor-pointer"
+                        >
+                          Lọc xem tất cả
+                        </button>
+                      </div>
+
+                      {pendingOrders.slice(0, 5).map(ord => (
+                        <div
+                          key={ord._id}
+                          className="p-2.5 rounded-xl bg-white border border-amber-200 shadow-2xs space-y-1.5 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="font-bold text-slate-900">
+                                {ord.customerName}
+                                <span className="ml-1.5 font-mono text-[10px] text-blue-600">#{ord.orderCode}</span>
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {ord.company ? `${ord.company} • ` : ''}{ord.phone}
+                              </p>
+                            </div>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {formatRelativeTime(ord.createdAt)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] font-bold text-purple-700">
+                              {ord.packageType} • {Number(ord.amount || 0).toLocaleString('vi-VN')}đ
+                            </span>
+                            <button
+                              onClick={() => handleApprove(ord._id, ord.customerName)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer shadow-xs"
+                            >
+                              Duyệt & Cấp Key
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Phần 2: Lịch sử thông báo cấp phát */}
+                  <div className="p-2">
+                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Nhật ký cấp phát & sự kiện gần đây
+                    </div>
+                    {notifications.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-slate-400">
+                        Chưa có thông báo nào.
+                      </div>
+                    ) : (
+                      notifications.map(n => (
+                        <div
+                          key={n._id}
+                          onClick={() => {
+                            if (!n.isRead) {
+                              adminApi.markNotificationRead(n._id).catch(() => {});
+                              setNotifications(prev => prev.map(item => (item._id === n._id ? { ...item, isRead: true } : item)));
+                              setUnreadCount(prev => Math.max(0, prev - 1));
+                            }
+                            if (n.licenseKey) {
+                              setIssuedLicenseModal({
+                                orderCode: n.orderCode,
+                                customerName: n.customerName,
+                                company: n.company,
+                                phone: n.phone,
+                                machineId: n.machineId,
+                                packageType: n.packageType,
+                                licenseKey: n.licenseKey,
+                                hasCloud: ['PRO_YEARLY', 'PRO_LIFETIME', 'ENTERPRISE'].includes((n.packageType || '').toUpperCase()),
+                                expireDate: 'Xem trong bảng License',
+                                modalHeading: 'Thông Tin Cấp Phát License Key'
+                              });
+                              setNotifOpen(false);
+                            }
+                          }}
+                          className={`p-2.5 rounded-xl mb-1 text-xs cursor-pointer transition-colors ${
+                            !n.isRead ? 'bg-blue-50/70 hover:bg-blue-50' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span
+                              className={`font-bold ${
+                                n.type === 'NEW_ORDER'
+                                  ? 'text-amber-700'
+                                  : n.type === 'LICENSE_ISSUED'
+                                    ? 'text-emerald-700'
+                                    : n.type === 'LICENSE_REVOKED'
+                                      ? 'text-rose-700'
+                                      : 'text-blue-700'
+                              }`}
+                            >
+                              {n.title}
+                            </span>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {formatRelativeTime(n.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">{n.message}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            onClick={() => {
+              loadData();
+              loadNotifications(false);
+            }}
             disabled={loading}
             className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
           >
@@ -252,6 +746,45 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
       </div>
 
       <div className="max-w-7xl mx-auto py-6 space-y-6">
+        {/* Banner Thông Báo Đơn Đang Chờ Cấp Phát License */}
+        {pendingOrders.length > 0 && (
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-300 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <BellRing className="w-5 h-5 animate-pulse" />
+              </div>
+              <div className="text-xs space-y-1">
+                <p className="font-extrabold text-amber-950 text-sm">
+                  Có {pendingOrders.length} đơn đăng ký đang chờ bạn duyệt & cấp phát License Key!
+                </p>
+                <p className="text-amber-800">
+                  Mới nhất: <strong>{pendingOrders[0].customerName}</strong>
+                  {pendingOrders[0].company ? ` (${pendingOrders[0].company})` : ''} — Gói{' '}
+                  <strong className="font-mono">{pendingOrders[0].packageType}</strong> (
+                  {Number(pendingOrders[0].amount || 0).toLocaleString('vi-VN')}đ) • SĐT: {pendingOrders[0].phone}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => handleApprove(pendingOrders[0]._id, pendingOrders[0].customerName)}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer"
+              >
+                Duyệt & Cấp Key Đơn Mới Nhất
+              </button>
+              <button
+                onClick={() => {
+                  setStatusFilter('PENDING');
+                  setActiveTab('licenses');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold cursor-pointer"
+              >
+                Xem tất cả ({pendingOrders.length})
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Stats Row */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm">
@@ -465,6 +998,20 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
                                   title="Duyệt đơn và sinh mã Key"
                                 >
                                   Duyệt & Cấp Key
+                                </button>
+                              )}
+                              {lic.status === 'ACTIVE' && lic.licenseKey && (
+                                <button
+                                  onClick={() =>
+                                    setIssuedLicenseModal({
+                                      ...lic,
+                                      modalHeading: 'Gửi Thông Báo Cấp Phát License Cho Khách'
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg text-purple-600 hover:text-purple-800 hover:bg-purple-50 cursor-pointer"
+                                  title="Xem & Gửi thông báo cấp phát Key cho khách (Zalo / Email)"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
                                 </button>
                               )}
                               <button
@@ -794,6 +1341,157 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Thông Báo Cấp Phát License Thành Công & Gửi Cho Khách Hàng */}
+      {issuedLicenseModal && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn overflow-y-auto">
+          <div className="relative w-full max-w-xl bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-2xl my-6">
+            {/* Header */}
+            <div className="px-6 py-4 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold">{issuedLicenseModal.modalHeading || 'Cấp Phát License Key Thành Công!'}</h3>
+                  <p className="text-xs text-emerald-100">
+                    Mã đơn: <strong className="font-mono">{issuedLicenseModal.orderCode}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIssuedLicenseModal(null)}
+                className="p-1.5 rounded-xl hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {/* Info Grid */}
+              <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <div>
+                  <span className="text-slate-400 text-[11px] block">Khách hàng / Công ty</span>
+                  <strong className="text-slate-900 block">{issuedLicenseModal.customerName}</strong>
+                  {issuedLicenseModal.company && (
+                    <span className="text-slate-600 text-[11px]">{issuedLicenseModal.company}</span>
+                  )}
+                </div>
+                <div>
+                  <span className="text-slate-400 text-[11px] block">Mã Máy Tính (HWID)</span>
+                  <span className="font-mono font-bold text-slate-800">{issuedLicenseModal.machineId}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 text-[11px] block">Gói & Quyền Cloud</span>
+                  <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                    <span className="font-bold text-blue-700">{issuedLicenseModal.packageType}</span>
+                    {issuedLicenseModal.hasCloud ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">
+                        <Cloud className="w-3 h-3" /> Cloud Pro
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
+                        <Lock className="w-3 h-3" /> Offline LAN
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-slate-400 text-[11px] block">Hạn sử dụng</span>
+                  <strong className="text-emerald-700">
+                    {issuedLicenseModal.expireDate === 'PERPETUAL' ? 'Vĩnh viễn trọn đời' : issuedLicenseModal.expireDate}
+                  </strong>
+                </div>
+              </div>
+
+              {/* License Key Box */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-amber-600" /> Mã Kích Hoạt Bản Quyền (License Key)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={issuedLicenseModal.licenseKey || ''}
+                    className="flex-1 px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-300 font-mono text-[11px] text-amber-950 select-all focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyKey(issuedLicenseModal.licenseKey)}
+                    className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
+                  >
+                    {copiedKey === issuedLicenseModal.licenseKey ? (
+                      <>
+                        <Check className="w-4 h-4" /> Đã chép
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" /> Chép Key
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Mẫu tin nhắn gửi thông báo cho khách hàng */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5 flex items-center gap-1.5">
+                  <MessageSquare className="w-4 h-4 text-purple-600" /> Mẫu Tin Nhắn Thông Báo Cấp Phát Gửi Khách Hàng
+                </label>
+                <textarea
+                  readOnly
+                  rows={7}
+                  value={buildCustomerNoticeMessage(issuedLicenseModal)}
+                  className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-700 font-mono leading-relaxed focus:outline-none"
+                />
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => copyCustomerNotice(issuedLicenseModal)}
+                    className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  >
+                    {copiedNotice ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    <span>{copiedNotice ? 'Đã sao chép mẫu tin!' : 'Sao chép gửi Zalo'}</span>
+                  </button>
+
+                  {issuedLicenseModal.phone && (
+                    <a
+                      href={`https://zalo.me/${String(issuedLicenseModal.phone).replace(/[^0-9]/g, '')}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 shadow-sm"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Mở Zalo Khách
+                    </a>
+                  )}
+
+                  {issuedLicenseModal.email && (
+                    <a
+                      href={`mailto:${encodeURIComponent(issuedLicenseModal.email)}?subject=${encodeURIComponent(`[KTS TimeAttendance] Thông báo cấp phát bản quyền - Đơn ${issuedLicenseModal.orderCode}`)}&body=${encodeURIComponent(buildCustomerNoticeMessage(issuedLicenseModal))}`}
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold flex items-center gap-1.5 shadow-sm"
+                    >
+                      <Mail className="w-3.5 h-3.5" /> Gửi Email
+                    </a>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIssuedLicenseModal(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
