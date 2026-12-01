@@ -183,6 +183,7 @@ router.post('/order', async (req, res) => {
     const orderCode = `KTS${randomCode}`;
 
     // Tạo bản ghi đơn hàng
+    const hasCloud = Boolean(plan.tier === 'pro' || plan.tier === 'enterprise');
     const license = new License({
       orderCode,
       customerName: customerName.trim(),
@@ -191,6 +192,8 @@ router.post('/order', async (req, res) => {
       company: (company || '').trim(),
       machineId: machineId.trim().toUpperCase(),
       packageType: plan.id,
+      edition: plan.edition || 'Standard Edition',
+      hasCloud,
       amount: plan.price,
       paymentStatus: 'UNPAID',
       status: 'PENDING',

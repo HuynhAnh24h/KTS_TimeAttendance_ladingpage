@@ -4,6 +4,14 @@ const zlib = require('zlib');
 const MASTER_SECRET = process.env.MASTER_SECRET || 'KTS-ENTERPRISE-FACTORY-SECURE-KEY-2026-HUYNHANH-KORNBEST-AI';
 
 /**
+ * Kiểm tra xem gói bản quyền có bao gồm tính năng Cloud & Đa Chi Nhánh hay không.
+ */
+function isCloudPackage(packageType) {
+  const pkg = (packageType || '').toUpperCase();
+  return ['PRO_YEARLY', 'PRO_LIFETIME', 'ENTERPRISE'].includes(pkg);
+}
+
+/**
  * Thuật toán sinh License Key tương thích 100% với LicenseService trong phần mềm Desktop (Python).
  */
 function generateLicenseKey({
@@ -13,7 +21,8 @@ function generateLicenseKey({
   expireDate = 'PERPETUAL',
   maxEmployees = 0,
   maxDevices = 0,
-  edition = 'Enterprise Edition'
+  edition = 'Enterprise Edition',
+  hasCloud = false
 }) {
   const comp = (companyName || customer || 'Doanh Nghiệp KTS').trim();
   const cust = (customer || companyName || 'Khách hàng KTS').trim();
@@ -27,6 +36,7 @@ function generateLicenseKey({
     max_employees: maxEmployees || 0,
     max_devices: maxDevices || 0,
     edition: edition || 'Enterprise Edition',
+    has_cloud: Boolean(hasCloud),
     salt: crypto.randomBytes(4).toString('hex')
   };
 
@@ -115,6 +125,7 @@ function verifyLicenseKey(licenseKey, currentMachineId = null) {
       customer: payload.customer,
       machineId: machineInKey,
       edition: payload.edition,
+      hasCloud: Boolean(payload.has_cloud || (payload.edition && payload.edition.includes('Cloud'))),
       isPerpetual,
       expireDate: isPerpetual ? 'Vĩnh viễn' : expireStr,
       daysRemaining: daysLeft,
@@ -157,5 +168,6 @@ module.exports = {
   generateLicenseKey,
   verifyLicenseKey,
   calculateExpireDate,
+  isCloudPackage,
   MASTER_SECRET
 };

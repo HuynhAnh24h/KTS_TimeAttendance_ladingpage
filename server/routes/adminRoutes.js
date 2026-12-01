@@ -3,7 +3,7 @@ const router = express.Router();
 const jwt = require('jsonwebtoken');
 const License = require('../models/License');
 const Admin = require('../models/Admin');
-const { generateLicenseKey, calculateExpireDate } = require('../services/licenseGenerator');
+const { generateLicenseKey, calculateExpireDate, isCloudPackage } = require('../services/licenseGenerator');
 const { requireAdmin, JWT_SECRET } = require('../middleware/auth');
 const { DEFAULT_BANK } = require('../services/vietqrService');
 
@@ -75,7 +75,10 @@ router.get('/stats', async (req, res) => {
     const total = await License.countDocuments();
     const active = await License.countDocuments({ status: 'ACTIVE' });
     const pending = await License.countDocuments({ paymentStatus: 'UNPAID' });
-    const lifetime = await License.countDocuments({ packageType: 'LIFETIME', status: 'ACTIVE' });
+    const lifetime = await License.countDocuments({
+      packageType: { $in: ['LIFETIME', 'STANDARD_LIFETIME', 'PRO_LIFETIME', 'ENTERPRISE'] },
+      status: 'ACTIVE'
+    });
 
     const revenueResult = await License.aggregate([
       { $match: { paymentStatus: 'PAID' } },
@@ -165,9 +168,10 @@ router.post('/licenses/create', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Tên khách hàng và Machine ID là bắt buộc' });
     }
 
-    const pkg = (packageType || 'YEARLY').toUpperCase();
+    const pkg = (packageType || 'PRO_YEARLY').toUpperCase();
     const expireDate = customExpireDate || calculateExpireDate(pkg);
-    const ed = edition || 'Enterprise Edition';
+    const hasCloud = req.body.hasCloud !== undefined ? Boolean(req.body.hasCloud) : isCloudPackage(pkg);
+    const ed = edition || (hasCloud ? 'Pro Multi-Branch Cloud Edition' : 'Standard Edition');
 
     // Tạo license key chuẩn thuật toán HMAC ràng buộc với Công Ty và Machine ID
     const licenseKey = generateLicenseKey({
@@ -175,7 +179,8 @@ router.post('/licenses/create', async (req, res) => {
       customer: customerName,
       machineId,
       expireDate,
-      edition: ed
+      edition: ed,
+      hasCloud
     });
 
     const randomCode = Math.floor(100000 + Math.random() * 900000);
@@ -190,6 +195,7 @@ router.post('/licenses/create', async (req, res) => {
       machineId: machineId.trim().toUpperCase(),
       packageType: pkg,
       edition: ed,
+      hasCloud,
       amount: amount || 0,
       paymentStatus: 'PAID',
       status: 'ACTIVE',
@@ -223,8 +229,9 @@ router.post('/licenses/:id/approve', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy bản ghi đơn hàng' });
     }
 
-    // Tính ngày hết hạn dựa theo gói
+    // Tính ngày hết hạn và quyền Cloud dựa theo gói
     const expireDate = calculateExpireDate(license.packageType);
+    const hasCloud = Boolean(license.hasCloud || isCloudPackage(license.packageType));
 
     // Sinh License Key chính thức ràng buộc theo Công Ty và Machine ID
     const licenseKey = generateLicenseKey({
@@ -232,9 +239,11 @@ router.post('/licenses/:id/approve', async (req, res) => {
       customer: license.customerName,
       machineId: license.machineId,
       expireDate,
-      edition: license.edition
+      edition: license.edition,
+      hasCloud
     });
 
+    license.hasCloud = hasCloud;
     license.paymentStatus = 'PAID';
     license.status = 'ACTIVE';
     license.licenseKey = licenseKey;
@@ -291,13 +300,17 @@ router.put('/licenses/:id/renew', async (req, res) => {
     }
 
     const expireDate = calculateExpireDate(license.packageType, months);
+    const hasCloud = Boolean(license.hasCloud || isCloudPackage(license.packageType));
     const licenseKey = generateLicenseKey({
+      companyName: license.company || license.customerName,
       customer: license.customerName,
       machineId: license.machineId,
       expireDate,
-      edition: license.edition
+      edition: license.edition,
+      hasCloud
     });
 
+    license.hasCloud = hasCloud;
     license.expireDate = expireDate;
     license.licenseKey = licenseKey;
     license.status = 'ACTIVE';

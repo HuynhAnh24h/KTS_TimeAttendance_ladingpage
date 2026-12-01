@@ -38,12 +38,25 @@ const licenseSchema = new mongoose.Schema(
     },
     packageType: {
       type: String,
-      enum: ['MONTHLY', 'YEARLY', 'LIFETIME'],
-      default: 'YEARLY'
+      enum: [
+        'MONTHLY',
+        'YEARLY',
+        'LIFETIME',
+        'STANDARD_YEARLY',
+        'STANDARD_LIFETIME',
+        'PRO_YEARLY',
+        'PRO_LIFETIME',
+        'ENTERPRISE'
+      ],
+      default: 'PRO_YEARLY'
     },
     edition: {
       type: String,
-      default: 'Enterprise Edition'
+      default: 'Standard Edition'
+    },
+    hasCloud: {
+      type: Boolean,
+      default: false
     },
     amount: {
       type: Number,

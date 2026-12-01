@@ -84,9 +84,9 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     email: '',
     company: '',
     machineId: '',
-    packageType: 'YEARLY',
-    amount: 899000,
-    edition: 'Enterprise Edition',
+    packageType: 'PRO_YEARLY',
+    amount: 2490000,
+    edition: 'Pro Multi-Branch Edition',
     notes: ''
   });
   const [creating, setCreating] = useState(false);
@@ -186,9 +186,9 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
           email: '',
           company: '',
           machineId: '',
-          packageType: 'YEARLY',
-          amount: 899000,
-          edition: 'Enterprise Edition',
+          packageType: 'PRO_YEARLY',
+          amount: 2490000,
+          edition: 'Pro Multi-Branch Edition',
           notes: ''
         });
         loadData();
@@ -741,20 +741,29 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">Gói bản quyền</label>
-                  <select
+                    <select
                     value={newLicenseData.packageType}
                     onChange={e => {
                       const val = e.target.value;
-                      let amt = 899000;
-                      if (val === 'MONTHLY') amt = 99000;
-                      if (val === 'LIFETIME') amt = 2490000;
-                      setNewLicenseData({ ...newLicenseData, packageType: val, amount: amt });
+                      const priceMap = {
+                        MONTHLY: { amount: 99000, edition: 'Standard Edition' },
+                        STANDARD_YEARLY: { amount: 890000, edition: 'Standard Edition' },
+                        STANDARD_LIFETIME: { amount: 1890000, edition: 'Standard Edition' },
+                        PRO_YEARLY: { amount: 2490000, edition: 'Pro Multi-Branch Edition' },
+                        PRO_LIFETIME: { amount: 4890000, edition: 'Pro Multi-Branch Edition' },
+                        ENTERPRISE: { amount: 8900000, edition: 'Enterprise Edition' }
+                      };
+                      const cfg = priceMap[val] || { amount: 890000, edition: 'Standard Edition' };
+                      setNewLicenseData({ ...newLicenseData, packageType: val, amount: cfg.amount, edition: cfg.edition });
                     }}
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:border-purple-500"
                   >
-                    <option value="MONTHLY">Gói 1 Tháng (99k)</option>
-                    <option value="YEARLY">Gói 1 Năm (899k)</option>
-                    <option value="LIFETIME">Gói Vĩnh Viễn (2.490k)</option>
+                    <option value="PRO_YEARLY">Pro Đa Chi Nhánh - 1 Năm (2.490k) [Cloud]</option>
+                    <option value="PRO_LIFETIME">Pro Đa Chi Nhánh - Vĩnh Viễn (4.890k) [Cloud]</option>
+                    <option value="STANDARD_YEARLY">Tiêu Chuẩn - 1 Năm (890k)</option>
+                    <option value="STANDARD_LIFETIME">Tiêu Chuẩn - Vĩnh Viễn (1.890k)</option>
+                    <option value="ENTERPRISE">Enterprise Trọn Gói (8.900k) [Cloud]</option>
+                    <option value="MONTHLY">Dùng Thử 1 Tháng (99k)</option>
                   </select>
                 </div>
                 <div>
