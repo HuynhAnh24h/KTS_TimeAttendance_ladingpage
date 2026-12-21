@@ -174,6 +174,7 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
   // Licenses state
   const [licenses, setLicenses] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
@@ -245,9 +246,11 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     amount: 2490000,
     edition: 'Pro Multi-Branch Edition',
     hasCloud: true,
+    customExpireDate: '',
     notes: ''
   });
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
 
   // Notification Center & Toast
   const [notifications, setNotifications] = useState([]);
@@ -321,26 +324,37 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     }
   };
 
-  const loadCoreData = async (silent = false) => {
+  const loadCoreData = async (silent = false, filterOverrides = null) => {
     if (!silent) setLoading(true);
+    setLoadError('');
+    const q = {
+      search: filterOverrides?.search !== undefined ? filterOverrides.search : search,
+      status: filterOverrides?.status !== undefined ? filterOverrides.status : statusFilter,
+      paymentStatus: filterOverrides?.paymentStatus !== undefined ? filterOverrides.paymentStatus : paymentFilter,
+      packageType: filterOverrides?.packageType !== undefined ? filterOverrides.packageType : packageFilter
+    };
     try {
       const [meRes, statsRes, listRes, analyticsRes] = await Promise.all([
         adminApi.getMe().catch(() => null),
         adminApi.getStats().catch(() => null),
-        adminApi.getLicenses({
-          search,
-          status: statusFilter,
-          paymentStatus: paymentFilter,
-          packageType: packageFilter
-        }).catch(() => null),
+        adminApi.getLicenses(q),
         adminApi.getAnalytics().catch(() => null)
       ]);
       if (meRes?.success && meRes.user) setCurrentUser(meRes.user);
       if (statsRes?.success) setStats(statsRes.stats);
-      if (listRes?.success) setLicenses(listRes.licenses);
+      if (listRes?.success) {
+        setLicenses(listRes.licenses || []);
+      } else {
+        setLoadError(listRes?.message || 'Không tải được danh sách bản quyền.');
+      }
       if (analyticsRes?.success) setAnalytics(analyticsRes);
     } catch (err) {
       console.error('Lỗi tải dữ liệu:', err);
+      const msg = err?.response?.data?.message || err?.message || 'Không thể kết nối máy chủ quản trị';
+      setLoadError(msg);
+      if (!silent) {
+        showToast({ type: 'error', title: 'Lỗi tải dữ liệu bản quyền', message: msg });
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -422,14 +436,17 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
     try {
       const res = await adminApi.approveLicense(id);
       if (res.success) {
-        confetti({ particleCount: 75, spread: 80, origin: { y: 0.5 } });
+        try { confetti({ particleCount: 75, spread: 80, origin: { y: 0.5 } }); } catch {}
         setNotifOpen(false);
         if (res.license) {
           setIssuedLicenseModal({ ...res.license, modalHeading: 'Cấp Phát License Key Thành Công!' });
+          setLicenses(prev => prev.map(item => (item._id === res.license._id ? res.license : item)));
         }
         showToast({ type: 'success', title: 'Đã cấp phát License Key!', message: `Khách hàng ${name} đã sẵn sàng kích hoạt phần mềm.` });
-        loadCoreData();
+        loadCoreData(true);
         loadNotifications(false);
+      } else {
+        showToast({ type: 'error', title: 'Không thể duyệt đơn', message: res.message || 'Vui lòng thử lại' });
       }
     } catch (err) {
       showToast({ type: 'error', title: 'Lỗi duyệt đơn', message: err.response?.data?.message || err.message });
@@ -488,25 +505,53 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
 
   const handleCreateSubmit = async (e) => {
     e.preventDefault();
+    setCreateError('');
+    if (!newLicenseData.customerName.trim()) {
+      setCreateError('Vui lòng nhập tên khách hàng!');
+      return;
+    }
     setCreating(true);
     try {
-      const res = await adminApi.createLicense(newLicenseData);
-      if (res.success) {
-        confetti({ particleCount: 75, spread: 80, origin: { y: 0.5 } });
+      const payload = {
+        ...newLicenseData,
+        customerName: newLicenseData.customerName.trim(),
+        machineId: (newLicenseData.machineId || '*').trim().toUpperCase() || '*',
+        amount: Number(newLicenseData.amount || 0)
+      };
+      const res = await adminApi.createLicense(payload);
+      if (res?.success && res.license) {
+        try { confetti({ particleCount: 75, spread: 80, origin: { y: 0.5 } }); } catch {}
         setCreateModalOpen(false);
-        if (res.license) {
-          setIssuedLicenseModal({ ...res.license, modalHeading: 'Tạo & Cấp Phát License Key Thành Công!' });
-        }
-        showToast({ type: 'success', title: 'Tạo & cấp phát Key thành công!', message: `Đã cấp mã bản quyền cho ${newLicenseData.customerName}.` });
+        setCreateError('');
+        // Hiển thị ngay bản quyền vừa tạo ở đầu bảng và chuyển sang tab Bản quyền
+        setSearch('');
+        setStatusFilter('ALL');
+        setPaymentFilter('ALL');
+        setPackageFilter('ALL');
+        setActiveTab('licenses');
+        setLicenses(prev => [res.license, ...prev.filter(x => x._id !== res.license._id)]);
+        setIssuedLicenseModal({ ...res.license, modalHeading: 'Tạo & Cấp Phát License Key Thành Công!' });
+        showToast({
+          type: 'success',
+          title: 'Tạo & cấp phát Key thành công!',
+          message: `Đã cấp mã ${res.license.orderCode} cho ${res.license.customerName}.`
+        });
         setNewLicenseData({
           customerName: '', phone: '', email: '', company: '', machineId: '',
-          packageType: 'PRO_YEARLY', amount: 2490000, edition: 'Pro Multi-Branch Edition', hasCloud: true, notes: ''
+          packageType: 'PRO_YEARLY', amount: 2490000, edition: 'Pro Multi-Branch Edition',
+          hasCloud: true, customExpireDate: '', notes: ''
         });
-        loadCoreData();
+        loadCoreData(true, { search: '', status: 'ALL', paymentStatus: 'ALL', packageType: 'ALL' });
         loadNotifications(false);
+      } else {
+        const msg = res?.message || 'Không thể tạo bản quyền, vui lòng thử lại.';
+        setCreateError(msg);
+        showToast({ type: 'error', title: 'Lỗi tạo Key', message: msg });
       }
     } catch (err) {
-      showToast({ type: 'error', title: 'Lỗi tạo Key', message: err.response?.data?.message || err.message });
+      const msg = err?.response?.data?.message || err?.message || 'Lỗi kết nối máy chủ khi tạo Key';
+      setCreateError(msg);
+      showToast({ type: 'error', title: 'Lỗi tạo Key', message: msg });
     } finally {
       setCreating(false);
     }
@@ -1245,6 +1290,110 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
                 </div>
               </div>
 
+              {/* Latest Customer Licenses Card on Overview */}
+              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-blue-600" /> Khách Hàng & License Mới Nhất ({licenses.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500">Hiển thị trực tiếp khách hàng đã cấp Key và đơn chờ duyệt</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {canIssueLicense && (
+                      <button
+                        onClick={() => { setCreateError(''); setCreateModalOpen(true); }}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Cấp Key Mới
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setActiveTab('licenses')}
+                      className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      Quản lý toàn bộ →
+                    </button>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-100">
+                      <tr>
+                        <th className="py-2.5 px-4 font-bold">Đơn hàng & Khách hàng</th>
+                        <th className="py-2.5 px-4 font-bold">Gói & Hạn</th>
+                        <th className="py-2.5 px-4 font-bold">Trạng thái</th>
+                        <th className="py-2.5 px-4 font-bold">License Key</th>
+                        <th className="py-2.5 px-4 font-bold text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {licenses.length === 0 ? (
+                        <tr>
+                          <td colSpan="5" className="py-8 text-center text-slate-400">
+                            Chưa có đơn đăng ký bản quyền nào. Bấm "Cấp Key Mới" để tạo bản quyền đầu tiên.
+                          </td>
+                        </tr>
+                      ) : (
+                        licenses.slice(0, 6).map(lic => (
+                          <tr key={lic._id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-4">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{lic.orderCode}</span>
+                                <strong className="text-slate-900">{lic.customerName}</strong>
+                              </div>
+                              <p className="text-[11px] text-slate-500">{lic.phone}{lic.company ? ` • ${lic.company}` : ''}</p>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <span className="font-bold text-blue-700">{lic.packageType}</span>
+                              <p className="text-[11px] text-slate-500">{lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}</p>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                lic.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800'
+                                  : lic.status === 'PENDING' ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-200 text-slate-600'
+                              }`}>{lic.status}</span>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              {lic.licenseKey ? (
+                                <div className="flex items-center gap-1">
+                                  <span className="font-mono text-[10px] text-amber-900 truncate max-w-[140px] block bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                                    {lic.licenseKey}
+                                  </span>
+                                  <button onClick={() => copyKey(lic.licenseKey)} className="p-1 rounded hover:bg-slate-100 cursor-pointer" title="Sao chép Key">
+                                    {copiedKey === lic.licenseKey ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400 italic">Chưa cấp</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              {lic.status === 'PENDING' && canIssueLicense ? (
+                                <button
+                                  onClick={() => handleApprove(lic._id, lic.customerName)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                                >
+                                  Duyệt & Cấp
+                                </button>
+                              ) : lic.licenseKey ? (
+                                <button
+                                  onClick={() => setIssuedLicenseModal({ ...lic, modalHeading: 'Thông Tin License Key & Gửi Khách' })}
+                                  className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold text-[11px] cursor-pointer"
+                                >
+                                  Xem & Gửi Key
+                                </button>
+                              ) : null}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
               {/* Recent Audit Activity */}
               <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs">
                 <div className="flex items-center justify-between mb-4">
@@ -1286,6 +1435,20 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
           {/* =============================================================== */}
           {activeTab === 'licenses' && (
             <div className="space-y-4 animate-fadeIn">
+              {loadError && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span><strong>Không thể tải danh sách bản quyền:</strong> {loadError}</span>
+                  </div>
+                  <button
+                    onClick={() => loadCoreData(false)}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer shrink-0"
+                  >
+                    Thử lại
+                  </button>
+                </div>
+              )}
               {/* Filter Bar */}
               <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs flex flex-wrap items-center justify-between gap-3">
                 <form
@@ -1977,29 +2140,44 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
               <button onClick={() => setCreateModalOpen(false)} className="p-1.5 rounded-xl hover:bg-slate-100 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleCreateSubmit} className="space-y-3 text-xs">
+              {createError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{createError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Tên khách hàng *</label>
-                  <input type="text" required value={newLicenseData.customerName} onChange={e => setNewLicenseData({ ...newLicenseData, customerName: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
+                  <input type="text" required placeholder="Nguyễn Văn A" value={newLicenseData.customerName} onChange={e => setNewLicenseData({ ...newLicenseData, customerName: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Số điện thoại / Zalo</label>
-                  <input type="text" value={newLicenseData.phone} onChange={e => setNewLicenseData({ ...newLicenseData, phone: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
+                  <input type="text" placeholder="09xx xxx xxx" value={newLicenseData.phone} onChange={e => setNewLicenseData({ ...newLicenseData, phone: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Tên công ty</label>
-                  <input type="text" value={newLicenseData.company} onChange={e => setNewLicenseData({ ...newLicenseData, company: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
+                  <input type="text" placeholder="Công ty TNHH..." value={newLicenseData.company} onChange={e => setNewLicenseData({ ...newLicenseData, company: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Email</label>
-                  <input type="email" value={newLicenseData.email} onChange={e => setNewLicenseData({ ...newLicenseData, email: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
+                  <input type="email" placeholder="email@congty.vn" value={newLicenseData.email} onChange={e => setNewLicenseData({ ...newLicenseData, email: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200" />
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Mã Máy Tính (Machine ID / HWID) *</label>
-                <input type="text" required placeholder="KTS-XXXX-XXXX-XXXX-XXXX hoặc *" value={newLicenseData.machineId} onChange={e => setNewLicenseData({ ...newLicenseData, machineId: e.target.value.toUpperCase() })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono uppercase" />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700">Mã Máy Tính (Machine ID / HWID)</label>
+                  <button
+                    type="button"
+                    onClick={() => setNewLicenseData({ ...newLicenseData, machineId: '*' })}
+                    className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    Dùng cho mọi máy (*)
+                  </button>
+                </div>
+                <input type="text" placeholder="KTS-XXXX-XXXX-XXXX-XXXX (để trống = * mọi máy)" value={newLicenseData.machineId} onChange={e => setNewLicenseData({ ...newLicenseData, machineId: e.target.value.toUpperCase() })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono uppercase" />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2022,6 +2200,10 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
                   <label className="block font-semibold text-slate-700 mb-1">Số tiền (VNĐ)</label>
                   <input type="number" value={newLicenseData.amount} onChange={e => setNewLicenseData({ ...newLicenseData, amount: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono" />
                 </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Hạn sử dụng tùy chọn (để trống tự tính theo gói)</label>
+                <input type="text" placeholder="YYYY-MM-DD hoặc PERPETUAL" value={newLicenseData.customExpireDate || ''} onChange={e => setNewLicenseData({ ...newLicenseData, customExpireDate: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono" />
               </div>
               <label className="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200 cursor-pointer">
                 <input type="checkbox" checked={newLicenseData.hasCloud} onChange={e => setNewLicenseData({ ...newLicenseData, hasCloud: e.target.checked })} className="w-4 h-4 rounded text-indigo-600" />

@@ -1364,18 +1364,22 @@ export default {
         const body = await request.json().catch(() => ({}));
         const { customerName, phone, email, company, machineId, packageType, edition, customExpireDate, amount, notes } = body;
 
-        if (!customerName || !machineId) {
-          return jsonRes({ success: false, message: 'Tên khách hàng và Machine ID là bắt buộc' }, 400);
+        const cleanName = String(customerName || '').trim();
+        const cleanMachineId = String(machineId || '*').trim().toUpperCase() || '*';
+        const cleanAmount = Number(String(amount ?? 0).replace(/[^\d.-]/g, '')) || 0;
+
+        if (!cleanName) {
+          return jsonRes({ success: false, message: 'Vui lòng nhập Tên khách hàng!' }, 400);
         }
 
         const pkg = (packageType || 'PRO_YEARLY').toUpperCase();
-        const expireDate = customExpireDate || calculateExpireDate(pkg);
+        const expireDate = (customExpireDate && String(customExpireDate).trim()) || calculateExpireDate(pkg);
         const hasCloud = body.hasCloud !== undefined ? Boolean(body.hasCloud) : isCloudPackage(pkg);
         const ed = edition || (hasCloud ? 'Pro Multi-Branch Cloud Edition' : 'Standard Edition');
         const licenseKey = generateLicenseKey(env, {
-          companyName: company || customerName,
-          customer: customerName,
-          machineId,
+          companyName: company || cleanName,
+          customer: cleanName,
+          machineId: cleanMachineId,
           expireDate,
           edition: ed,
           hasCloud
@@ -1393,10 +1397,10 @@ export default {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAID', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
-            orderCode, customerName.trim(), (phone || '0000000000').trim(),
-            (email || '').trim().toLowerCase(), (company || '').trim(),
-            machineId.trim().toUpperCase(), pkg, ed, hasCloud ? 1 : 0,
-            Number(amount || 0), licenseKey, today, expireDate, now,
+            orderCode, cleanName, String(phone || '0000000000').trim(),
+            String(email || '').trim().toLowerCase(), String(company || '').trim(),
+            cleanMachineId, pkg, ed, hasCloud ? 1 : 0,
+            cleanAmount, licenseKey, today, expireDate, now,
             notes || `Tạo trực tiếp bởi ${currentUser.username}`, now, now
           )
           .run();
@@ -1404,21 +1408,25 @@ export default {
         const created = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(ins.meta.last_row_id).first();
         const lic = mapLicenseRow(created);
 
-        await createNotification(env, ctx, {
-          type: 'LICENSE_ISSUED',
-          title: `Đã cấp phát License Key (${lic.orderCode})`,
-          message: `[${currentUser.username} tạo trực tiếp] Cấp key cho ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''} | Gói: ${lic.packageType} (${lic.hasCloud ? 'Cloud Pro' : 'Offline'}) | Hạn: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
-          orderCode: lic.orderCode,
-          licenseId: lic.id,
-          customerName: lic.customerName,
-          company: lic.company,
-          phone: lic.phone,
-          machineId: lic.machineId,
-          packageType: lic.packageType,
-          amount: lic.amount,
-          licenseKey: lic.licenseKey,
-          isRead: true
-        });
+        try {
+          await createNotification(env, ctx, {
+            type: 'LICENSE_ISSUED',
+            title: `Đã cấp phát License Key (${lic.orderCode})`,
+            message: `[${currentUser.username} tạo trực tiếp] Cấp key cho ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''} | Gói: ${lic.packageType} (${lic.hasCloud ? 'Cloud Pro' : 'Offline'}) | Hạn: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
+            orderCode: lic.orderCode,
+            licenseId: lic.id,
+            customerName: lic.customerName,
+            company: lic.company,
+            phone: lic.phone,
+            machineId: lic.machineId,
+            packageType: lic.packageType,
+            amount: lic.amount,
+            licenseKey: lic.licenseKey,
+            isRead: true
+          });
+        } catch (notifErr) {
+          console.warn('[CreateLicense] Notification warning:', notifErr.message);
+        }
 
         await recordAuditLog(env, currentUser, {
           action: 'CREATE_LICENSE',
