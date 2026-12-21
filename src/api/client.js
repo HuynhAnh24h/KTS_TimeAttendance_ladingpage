@@ -33,22 +33,33 @@ export const licenseApi = {
 
 export const adminApi = {
   login: (credentials) => api.post('/admin/login', credentials).then(r => r.data),
+  getMe: () => api.get('/admin/me').then(r => r.data),
+  changeMyPassword: (data) => api.put('/admin/me/password', data).then(r => r.data),
   getStats: () => api.get('/admin/stats').then(r => r.data),
+  getAnalytics: () => api.get('/admin/analytics').then(r => r.data),
   getLicenses: (params) => api.get('/admin/licenses', { params }).then(r => r.data),
   createLicense: (data) => api.post('/admin/licenses/create', data).then(r => r.data),
+  updateLicense: (id, data) => api.put(`/admin/licenses/${id}`, data).then(r => r.data),
   approveLicense: (id) => api.post(`/admin/licenses/${id}/approve`).then(r => r.data),
   revokeLicense: (id) => api.post(`/admin/licenses/${id}/revoke`).then(r => r.data),
   renewLicense: (id, data) => api.put(`/admin/licenses/${id}/renew`, data).then(r => r.data),
   deleteLicense: (id) => api.delete(`/admin/licenses/${id}`).then(r => r.data),
   getNotifications: () => api.get('/admin/notifications').then(r => r.data),
   markNotificationRead: (id) => api.put(`/admin/notifications/${id}/read`).then(r => r.data),
-  markAllNotificationsRead: () => api.put('/admin/notifications/read-all').then(r => r.data)
+  markAllNotificationsRead: () => api.put('/admin/notifications/read-all').then(r => r.data),
+  getUsers: () => api.get('/admin/users').then(r => r.data),
+  createUser: (data) => api.post('/admin/users', data).then(r => r.data),
+  updateUser: (id, data) => api.put(`/admin/users/${id}`, data).then(r => r.data),
+  deleteUser: (id) => api.delete(`/admin/users/${id}`).then(r => r.data),
+  getAuditLogs: (params) => api.get('/admin/audit-logs', { params }).then(r => r.data),
+  getSettings: () => api.get('/admin/settings').then(r => r.data),
+  updateSettings: (data) => api.put('/admin/settings', data).then(r => r.data)
 };
 
 export const updatesApi = {
   check: (version) => api.get('/updates/check', { params: { version } }).then(r => r.data),
   getHistory: () => api.get('/updates/history').then(r => r.data),
-  publishRelease: (data) => api.post('/updates/publish', data).then(r => r.data),
+  publishRelease: (data) => api.post('/updates/publish', data).then(r => r.data)
 };
 
 export default api;

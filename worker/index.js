@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 
 // =========================================================================
-// Pricing Plans (100% parity with Express server)
+// Pricing Plans & Defaults
 // =========================================================================
 const PRICING_PLANS = {
   STANDARD_YEARLY: {
@@ -145,7 +145,7 @@ const PRICING_PLANS = {
 
 const DEFAULT_RELEASE = {
   latest_version: '2.0.2',
-  release_date: '2026-12-01',
+  release_date: '2026-12-21',
   release_title: 'KTS TimeAttendance v2.0.2 Commercial Release',
   release_notes: [
     'Tự động quét và nhận diện máy chấm công qua mạng LAN trong 0.7 giây',
@@ -159,8 +159,10 @@ const DEFAULT_RELEASE = {
   history: []
 };
 
+const VALID_ROLES = ['superadmin', 'admin', 'sales', 'support'];
+
 // =========================================================================
-// Helpers: CORS, JSON Response, Crypto, JWT, License Key, VietQR
+// Helpers: CORS, JSON, Crypto, JWT, License Key, Settings, Audit Log
 // =========================================================================
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -175,22 +177,37 @@ function jsonRes(data, status = 200) {
   });
 }
 
-function getBankInfo(env) {
-  return {
+async function getSystemSettings(env) {
+  const defaults = {
     bankId: env.BANK_ID || 'MB',
     accountNo: env.BANK_ACCOUNT_NO || '0987654321',
     accountName: env.BANK_ACCOUNT_NAME || 'NGUYEN HUYNH ANH',
-    template: 'compact2'
+    template: 'compact2',
+    companyName: 'KTS Software Enterprise',
+    hotline: '0776 980 269',
+    zaloPhone: '0776980269',
+    supportEmail: 'support@kts-attendance.vn'
   };
+  try {
+    const { results } = await env.DB.prepare('SELECT key, value FROM system_settings').all();
+    for (const row of results || []) {
+      if (row.key in defaults && row.value !== null && row.value !== undefined) {
+        defaults[row.key] = row.value;
+      }
+    }
+  } catch {
+    // fallback to env defaults
+  }
+  return defaults;
 }
 
-function generateVietQrUrl(env, { amount = 0, memo = '' }) {
-  const bank = getBankInfo(env);
-  const cleanBank = bank.bankId.trim().toUpperCase();
-  const cleanAccount = bank.accountNo.trim();
-  const cleanName = encodeURIComponent(bank.accountName.trim());
+function generateVietQrUrl(bank, { amount = 0, memo = '' }) {
+  const cleanBank = (bank.bankId || 'MB').trim().toUpperCase();
+  const cleanAccount = (bank.accountNo || '').trim();
+  const cleanName = encodeURIComponent((bank.accountName || '').trim());
   const cleanMemo = encodeURIComponent(memo.trim());
-  return `https://img.vietqr.io/image/${cleanBank}-${cleanAccount}-${bank.template}.png?amount=${amount}&addInfo=${cleanMemo}&accountName=${cleanName}`;
+  const tpl = bank.template || 'compact2';
+  return `https://img.vietqr.io/image/${cleanBank}-${cleanAccount}-${tpl}.png?amount=${amount}&addInfo=${cleanMemo}&accountName=${cleanName}`;
 }
 
 function isCloudPackage(packageType) {
@@ -251,11 +268,9 @@ function generateLicenseKey(env, {
 
 function randomCode6() {
   const bytes = crypto.randomBytes(4);
-  const num = bytes.readUInt32BE(0) % 900000;
-  return 100000 + num;
+  return 100000 + (bytes.readUInt32BE(0) % 900000);
 }
 
-// Timing-safe password hashing (PBKDF2-SHA256)
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256').toString('hex');
@@ -271,7 +286,6 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, expected);
 }
 
-// HS256 JWT (30-day expiry so Admin doesn't keep getting logged out unexpectedly)
 function signJwt(payload, secret, expiresInSec = 30 * 24 * 3600) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
@@ -302,10 +316,19 @@ function getJwtSecret(env) {
   return env.JWT_SECRET || 'KTS-LICENSE-SECRET-JWT-KEY-2026';
 }
 
-function requireAdminAuth(request, env) {
+async function authenticateAdmin(request, env) {
   const auth = request.headers.get('Authorization') || '';
   if (!auth.startsWith('Bearer ')) return null;
-  return verifyJwt(auth.slice(7).trim(), getJwtSecret(env));
+  const decoded = verifyJwt(auth.slice(7).trim(), getJwtSecret(env));
+  if (!decoded || !decoded.id) return null;
+
+  const user = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(decoded.id).first();
+  if (!user || user.is_active === 0) return null;
+  return mapAdminRow(user);
+}
+
+function hasRole(user, allowedRoles) {
+  return user && allowedRoles.includes(user.role);
 }
 
 function isNewerVersion(latest, current) {
@@ -326,11 +349,26 @@ function checkExpiredStatus(row) {
     const exp = new Date(row.expire_date);
     const now = new Date();
     now.setHours(0, 0, 0, 0);
-    if (exp < now && row.status === 'ACTIVE') {
-      return 'EXPIRED';
-    }
+    if (exp < now && row.status === 'ACTIVE') return 'EXPIRED';
   }
   return row.status;
+}
+
+function mapAdminRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    _id: String(row.id),
+    username: row.username,
+    fullName: row.full_name || row.username,
+    email: row.email || '',
+    phone: row.phone || '',
+    role: row.role || 'admin',
+    isActive: row.is_active !== 0,
+    lastLoginAt: row.last_login_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
 }
 
 function mapLicenseRow(row) {
@@ -384,7 +422,47 @@ function mapNotificationRow(row) {
   };
 }
 
-// Non-blocking external alert via Telegram / Discord
+function mapAuditRow(row) {
+  if (!row) return null;
+  let metadata = {};
+  try { metadata = JSON.parse(row.metadata_json || '{}'); } catch {}
+  return {
+    id: row.id,
+    actorId: row.actor_id,
+    actorUsername: row.actor_username,
+    actorRole: row.actor_role,
+    action: row.action,
+    targetType: row.target_type,
+    targetId: row.target_id,
+    summary: row.summary,
+    metadata,
+    createdAt: row.created_at
+  };
+}
+
+async function recordAuditLog(env, actor, { action, targetType, targetId = '', summary, metadata = {} }) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO audit_logs (actor_id, actor_username, actor_role, action, target_type, target_id, summary, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        actor?.id || null,
+        actor?.username || 'system',
+        actor?.role || 'system',
+        action,
+        targetType,
+        String(targetId || ''),
+        summary,
+        JSON.stringify(metadata || {}),
+        new Date().toISOString()
+      )
+      .run();
+  } catch (err) {
+    console.warn('[AuditLog] Failed to record:', err.message);
+  }
+}
+
 async function dispatchExternalAlert(env, title, message) {
   try {
     if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
@@ -459,7 +537,7 @@ async function getReleaseData(env) {
 }
 
 // =========================================================================
-// Main Cloudflare Worker Fetch Handler
+// Main Cloudflare Worker Handler
 // =========================================================================
 export default {
   async fetch(request, env, ctx) {
@@ -467,7 +545,6 @@ export default {
     const path = url.pathname;
     const method = request.method.toUpperCase();
 
-    // CORS Preflight
     if (method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -475,20 +552,13 @@ export default {
     // Redirect large installers (/downloads/*.exe, *.zip) to GitHub Releases
     if (path.startsWith('/downloads/')) {
       const rel = await getReleaseData(env);
-      if (path.endsWith('.exe')) {
-        return Response.redirect(rel.download_url_setup, 302);
-      }
-      if (path.endsWith('.zip')) {
-        return Response.redirect(rel.download_url_portable, 302);
-      }
+      if (path.endsWith('.exe')) return Response.redirect(rel.download_url_setup, 302);
+      if (path.endsWith('.zip')) return Response.redirect(rel.download_url_portable, 302);
       return new Response('File not found', { status: 404 });
     }
 
-    // Non-API routes -> let Static Assets serve SPA (fallback if called directly)
     if (!path.startsWith('/api')) {
-      if (env.ASSETS) {
-        return env.ASSETS.fetch(request);
-      }
+      if (env.ASSETS) return env.ASSETS.fetch(request);
       return new Response('Not found', { status: 404 });
     }
 
@@ -507,20 +577,32 @@ export default {
         return jsonRes({
           status: 'ok',
           service: 'KTS TimeAttendance License Server (Cloudflare Workers)',
-          version: '2.0.0',
+          version: '2.1.0',
           timestamp: new Date().toISOString(),
           database: dbStatus
         });
       }
 
       // -------------------------------------------------------------------
-      // 2. Public License Routes
+      // 2. Public License & Settings Routes
       // -------------------------------------------------------------------
       if (path === '/api/license/packages' && method === 'GET') {
+        const sysSettings = await getSystemSettings(env);
         return jsonRes({
           success: true,
           plans: Object.values(PRICING_PLANS),
-          bankInfo: getBankInfo(env)
+          bankInfo: {
+            bankId: sysSettings.bankId,
+            accountNo: sysSettings.accountNo,
+            accountName: sysSettings.accountName,
+            template: sysSettings.template
+          },
+          contactInfo: {
+            companyName: sysSettings.companyName,
+            hotline: sysSettings.hotline,
+            zaloPhone: sysSettings.zaloPhone,
+            supportEmail: sysSettings.supportEmail
+          }
         });
       }
 
@@ -585,8 +667,15 @@ export default {
           isRead: false
         });
 
+        const sysSettings = await getSystemSettings(env);
+        const bankInfo = {
+          bankId: sysSettings.bankId,
+          accountNo: sysSettings.accountNo,
+          accountName: sysSettings.accountName,
+          template: sysSettings.template
+        };
         const transferMemo = `KTS ${orderCode} ${phone.trim().slice(-4)}`;
-        const qrUrl = generateVietQrUrl(env, { amount: plan.price, memo: transferMemo });
+        const qrUrl = generateVietQrUrl(bankInfo, { amount: plan.price, memo: transferMemo });
 
         return jsonRes(
           {
@@ -602,7 +691,7 @@ export default {
               formattedAmount: plan.formattedPrice,
               transferMemo,
               qrUrl,
-              bankInfo: getBankInfo(env),
+              bankInfo,
               createdAt: now
             }
           },
@@ -614,10 +703,7 @@ export default {
         const query = (url.searchParams.get('query') || '').trim();
         if (!query) {
           return jsonRes(
-            {
-              success: false,
-              message: 'Vui lòng nhập Mã máy tính (KTS-XXXX-...) hoặc Số điện thoại để tra cứu'
-            },
+            { success: false, message: 'Vui lòng nhập Mã máy tính (KTS-XXXX-...) hoặc Số điện thoại để tra cứu' },
             400
           );
         }
@@ -632,13 +718,7 @@ export default {
           .all();
 
         if (!results || results.length === 0) {
-          return jsonRes(
-            {
-              success: false,
-              message: `Không tìm thấy thông tin bản quyền nào khớp với "${query}".`
-            },
-            404
-          );
+          return jsonRes({ success: false, message: `Không tìm thấy thông tin bản quyền nào khớp với "${query}".` }, 404);
         }
 
         const mapped = results.map(mapLicenseRow);
@@ -648,8 +728,10 @@ export default {
           licenses: mapped.map(l => ({
             orderCode: l.orderCode,
             customerName: l.customerName,
+            company: l.company,
             machineId: l.machineId,
             packageType: l.packageType,
+            hasCloud: l.hasCloud,
             status: l.status,
             paymentStatus: l.paymentStatus,
             licenseKey: l.status === 'ACTIVE' ? l.licenseKey : null,
@@ -661,9 +743,7 @@ export default {
 
       if (path === '/api/license/online-check' && method === 'GET') {
         const machineId = (url.searchParams.get('machine_id') || '').trim().toUpperCase();
-        if (!machineId) {
-          return jsonRes({ valid: false, message: 'Thiếu machine_id' }, 400);
-        }
+        if (!machineId) return jsonRes({ valid: false, message: 'Thiếu machine_id' }, 400);
 
         const row = await env.DB.prepare(
           `SELECT * FROM licenses
@@ -674,26 +754,19 @@ export default {
           .first();
 
         if (!row) {
-          return jsonRes({
-            valid: false,
-            status: 'UNREGISTERED',
-            message: 'Chưa tìm thấy bản quyền trực tuyến cho máy này'
-          });
+          return jsonRes({ valid: false, status: 'UNREGISTERED', message: 'Chưa tìm thấy bản quyền trực tuyến cho máy này' });
         }
 
         const lic = mapLicenseRow(row);
         if (lic.status !== 'ACTIVE') {
-          return jsonRes({
-            valid: false,
-            status: lic.status,
-            message: 'Bản quyền đã hết hạn'
-          });
+          return jsonRes({ valid: false, status: lic.status, message: 'Bản quyền đã hết hạn' });
         }
 
         return jsonRes({
           valid: true,
           status: 'ACTIVE',
           customer: lic.customerName,
+          company: lic.company,
           licenseKey: lic.licenseKey,
           expireDate: lic.expireDate,
           edition: lic.edition,
@@ -722,11 +795,7 @@ export default {
 
       if (path === '/api/updates/history' && method === 'GET') {
         const data = await getReleaseData(env);
-        return jsonRes({
-          success: true,
-          latest_version: data.latest_version,
-          history: data.history || []
-        });
+        return jsonRes({ success: true, latest_version: data.latest_version, history: data.history || [] });
       }
 
       // -------------------------------------------------------------------
@@ -750,9 +819,10 @@ export default {
           const pwHash = hashPassword(defaultPass);
           const now = new Date().toISOString();
           await env.DB.prepare(
-            'INSERT INTO admins (username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+            `INSERT INTO admins (username, password_hash, full_name, email, role, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'superadmin', 1, ?, ?)`
           )
-            .bind(defaultUser, pwHash, 'superadmin', now, now)
+            .bind(defaultUser, pwHash, 'Super Admin KTS', 'admin@kts-attendance.vn', now, now)
             .run();
           admin = await env.DB.prepare('SELECT * FROM admins WHERE username = ?').bind(defaultUser).first();
         }
@@ -761,29 +831,384 @@ export default {
           return jsonRes({ success: false, message: 'Tài khoản hoặc mật khẩu không chính xác' }, 401);
         }
 
+        if (admin.is_active === 0) {
+          return jsonRes({ success: false, message: 'Tài khoản của bạn đã bị tạm khóa. Vui lòng liên hệ Super Admin!' }, 403);
+        }
+
+        const now = new Date().toISOString();
+        await env.DB.prepare('UPDATE admins SET last_login_at = ?, updated_at = ? WHERE id = ?')
+          .bind(now, now, admin.id)
+          .run();
+
+        const mappedUser = mapAdminRow({ ...admin, last_login_at: now });
         const token = signJwt(
-          { id: admin.id, username: admin.username, role: admin.role },
+          { id: mappedUser.id, username: mappedUser.username, role: mappedUser.role },
           getJwtSecret(env)
         );
+
+        await recordAuditLog(env, mappedUser, {
+          action: 'LOGIN',
+          targetType: 'USER',
+          targetId: mappedUser.id,
+          summary: `Đăng nhập hệ thống quản trị (${mappedUser.username} - ${mappedUser.role})`
+        });
 
         return jsonRes({
           success: true,
           message: 'Đăng nhập thành công',
           token,
-          user: { username: admin.username, role: admin.role }
+          user: mappedUser
         });
       }
 
       // -------------------------------------------------------------------
-      // 5. Protected Admin & Publish Routes (Require JWT)
+      // 5. Protected Admin Routes (Require Active Authenticated User)
       // -------------------------------------------------------------------
-      const adminUser = requireAdminAuth(request, env);
-      if (!adminUser) {
-        return jsonRes({ success: false, message: 'Phiên làm việc hết hạn hoặc không hợp lệ' }, 401);
+      const currentUser = await authenticateAdmin(request, env);
+      if (!currentUser) {
+        return jsonRes({ success: false, message: 'Phiên làm việc hết hạn hoặc tài khoản đã bị khóa' }, 401);
       }
 
-      // POST /api/updates/publish
+      // GET /api/admin/me
+      if (path === '/api/admin/me' && method === 'GET') {
+        return jsonRes({ success: true, user: currentUser });
+      }
+
+      // PUT /api/admin/me/password
+      if (path === '/api/admin/me/password' && method === 'PUT') {
+        const body = await request.json().catch(() => ({}));
+        const { currentPassword, newPassword } = body;
+        if (!currentPassword || !newPassword || newPassword.length < 6) {
+          return jsonRes({ success: false, message: 'Mật khẩu mới phải có tối thiểu 6 ký tự!' }, 400);
+        }
+        const row = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(currentUser.id).first();
+        if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+          return jsonRes({ success: false, message: 'Mật khẩu hiện tại không chính xác!' }, 400);
+        }
+        const newHash = hashPassword(newPassword);
+        await env.DB.prepare('UPDATE admins SET password_hash = ?, updated_at = ? WHERE id = ?')
+          .bind(newHash, new Date().toISOString(), currentUser.id)
+          .run();
+        await recordAuditLog(env, currentUser, {
+          action: 'CHANGE_PASSWORD',
+          targetType: 'USER',
+          targetId: currentUser.id,
+          summary: `${currentUser.username} đã tự đổi mật khẩu đăng nhập`
+        });
+        return jsonRes({ success: true, message: 'Đổi mật khẩu thành công!' });
+      }
+
+      // -------------------------------------------------------------------
+      // 6. User Management & RBAC (SuperAdmin / Admin)
+      // -------------------------------------------------------------------
+      if (path === '/api/admin/users' && method === 'GET') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Bạn không có quyền xem danh sách người dùng' }, 403);
+        }
+        const { results } = await env.DB.prepare('SELECT * FROM admins ORDER BY id ASC').all();
+        const users = (results || []).map(mapAdminRow);
+        return jsonRes({ success: true, total: users.length, users });
+      }
+
+      if (path === '/api/admin/users' && method === 'POST') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Chỉ Admin / Super Admin mới có quyền tạo tài khoản!' }, 403);
+        }
+        const body = await request.json().catch(() => ({}));
+        const username = (body.username || '').trim().toLowerCase();
+        const password = body.password || '';
+        const fullName = (body.fullName || username).trim();
+        const email = (body.email || '').trim().toLowerCase();
+        const phone = (body.phone || '').trim();
+        const role = VALID_ROLES.includes(body.role) ? body.role : 'sales';
+
+        if (!username || username.length < 3) {
+          return jsonRes({ success: false, message: 'Tên đăng nhập phải có ít nhất 3 ký tự!' }, 400);
+        }
+        if (!/^[a-z0-9._-]+$/.test(username)) {
+          return jsonRes({ success: false, message: 'Tên đăng nhập chỉ gồm chữ thường, số và dấu . _ -' }, 400);
+        }
+        if (!password || password.length < 6) {
+          return jsonRes({ success: false, message: 'Mật khẩu phải có tối thiểu 6 ký tự!' }, 400);
+        }
+        if (role === 'superadmin' && currentUser.role !== 'superadmin') {
+          return jsonRes({ success: false, message: 'Chỉ Super Admin mới được cấp vai trò Super Admin!' }, 403);
+        }
+
+        const existing = await env.DB.prepare('SELECT id FROM admins WHERE username = ?').bind(username).first();
+        if (existing) {
+          return jsonRes({ success: false, message: `Tài khoản "${username}" đã tồn tại!` }, 409);
+        }
+
+        const now = new Date().toISOString();
+        const ins = await env.DB.prepare(
+          `INSERT INTO admins (username, password_hash, full_name, email, phone, role, is_active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+        )
+          .bind(username, hashPassword(password), fullName, email, phone, role, now, now)
+          .run();
+
+        const created = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(ins.meta.last_row_id).first();
+        const userObj = mapAdminRow(created);
+
+        await recordAuditLog(env, currentUser, {
+          action: 'CREATE_USER',
+          targetType: 'USER',
+          targetId: userObj.id,
+          summary: `Tạo tài khoản mới "${userObj.username}" (${userObj.fullName}) với vai trò ${userObj.role}`
+        });
+
+        return jsonRes({ success: true, message: `Đã tạo tài khoản "${userObj.username}" thành công!`, user: userObj }, 201);
+      }
+
+      const userIdMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
+      if (userIdMatch && method === 'PUT') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Bạn không có quyền chỉnh sửa người dùng!' }, 403);
+        }
+        const targetId = Number(userIdMatch[1]);
+        const target = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(targetId).first();
+        if (!target) return jsonRes({ success: false, message: 'Không tìm thấy tài khoản' }, 404);
+
+        if (target.role === 'superadmin' && currentUser.role !== 'superadmin') {
+          return jsonRes({ success: false, message: 'Không thể chỉnh sửa tài khoản Super Admin!' }, 403);
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const fullName = body.fullName !== undefined ? String(body.fullName).trim() : (target.full_name || target.username);
+        const email = body.email !== undefined ? String(body.email).trim().toLowerCase() : (target.email || '');
+        const phone = body.phone !== undefined ? String(body.phone).trim() : (target.phone || '');
+        const nextRole = body.role && VALID_ROLES.includes(body.role) ? body.role : target.role;
+        const nextActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : (target.is_active !== 0 ? 1 : 0);
+
+        if (targetId === currentUser.id && nextActive === 0) {
+          return jsonRes({ success: false, message: 'Không thể tự khóa tài khoản đang đăng nhập!' }, 400);
+        }
+        if (nextRole === 'superadmin' && currentUser.role !== 'superadmin') {
+          return jsonRes({ success: false, message: 'Chỉ Super Admin mới được gán vai trò Super Admin!' }, 403);
+        }
+
+        let pwHash = target.password_hash;
+        let resetPwNote = '';
+        if (body.password && String(body.password).trim().length > 0) {
+          if (String(body.password).length < 6) {
+            return jsonRes({ success: false, message: 'Mật khẩu mới phải có tối thiểu 6 ký tự!' }, 400);
+          }
+          pwHash = hashPassword(String(body.password));
+          resetPwNote = ' (có đặt lại mật khẩu)';
+        }
+
+        const now = new Date().toISOString();
+        await env.DB.prepare(
+          `UPDATE admins SET full_name = ?, email = ?, phone = ?, role = ?, is_active = ?, password_hash = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(fullName, email, phone, nextRole, nextActive, pwHash, now, targetId)
+          .run();
+
+        const updated = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(targetId).first();
+        const userObj = mapAdminRow(updated);
+
+        await recordAuditLog(env, currentUser, {
+          action: 'UPDATE_USER',
+          targetType: 'USER',
+          targetId: userObj.id,
+          summary: `Cập nhật tài khoản "${userObj.username}" -> vai trò: ${userObj.role}, trạng thái: ${userObj.isActive ? 'Hoạt động' : 'Đã khóa'}${resetPwNote}`
+        });
+
+        return jsonRes({ success: true, message: 'Cập nhật thông tin tài khoản thành công!', user: userObj });
+      }
+
+      if (userIdMatch && method === 'DELETE') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Bạn không có quyền xóa người dùng!' }, 403);
+        }
+        const targetId = Number(userIdMatch[1]);
+        if (targetId === currentUser.id) {
+          return jsonRes({ success: false, message: 'Không thể tự xóa tài khoản của chính mình!' }, 400);
+        }
+        const target = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(targetId).first();
+        if (!target) return jsonRes({ success: false, message: 'Không tìm thấy tài khoản' }, 404);
+        if (target.role === 'superadmin') {
+          if (currentUser.role !== 'superadmin') {
+            return jsonRes({ success: false, message: 'Không thể xóa tài khoản Super Admin!' }, 403);
+          }
+          const supCount = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM admins WHERE role = 'superadmin'").first();
+          if (Number(supCount?.cnt || 0) <= 1) {
+            return jsonRes({ success: false, message: 'Không thể xóa Super Admin duy nhất còn lại!' }, 400);
+          }
+        }
+
+        await env.DB.prepare('DELETE FROM admins WHERE id = ?').bind(targetId).run();
+        await recordAuditLog(env, currentUser, {
+          action: 'DELETE_USER',
+          targetType: 'USER',
+          targetId,
+          summary: `Đã xóa tài khoản "${target.username}" (${target.role})`
+        });
+
+        return jsonRes({ success: true, message: `Đã xóa tài khoản "${target.username}" thành công!` });
+      }
+
+      // -------------------------------------------------------------------
+      // 7. System Settings & Audit Logs
+      // -------------------------------------------------------------------
+      if (path === '/api/admin/settings' && method === 'GET') {
+        const s = await getSystemSettings(env);
+        return jsonRes({
+          success: true,
+          settings: s,
+          integrations: {
+            telegramConfigured: Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID),
+            discordConfigured: Boolean(env.DISCORD_WEBHOOK_URL)
+          }
+        });
+      }
+
+      if (path === '/api/admin/settings' && method === 'PUT') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Chỉ Admin / Super Admin mới có quyền cập nhật cài đặt hệ thống!' }, 403);
+        }
+        const body = await request.json().catch(() => ({}));
+        const allowedKeys = ['bankId', 'accountNo', 'accountName', 'template', 'companyName', 'hotline', 'zaloPhone', 'supportEmail'];
+        const now = new Date().toISOString();
+        for (const k of allowedKeys) {
+          if (body[k] !== undefined) {
+            await env.DB.prepare(
+              `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+            )
+              .bind(k, String(body[k]).trim(), now)
+              .run();
+          }
+        }
+        const updated = await getSystemSettings(env);
+        await recordAuditLog(env, currentUser, {
+          action: 'UPDATE_SETTINGS',
+          targetType: 'SETTINGS',
+          summary: `Cập nhật cấu hình hệ thống & VietQR (${updated.bankId} - ${updated.accountNo})`
+        });
+        return jsonRes({ success: true, message: 'Đã lưu cấu hình hệ thống thành công!', settings: updated });
+      }
+
+      if (path === '/api/admin/audit-logs' && method === 'GET') {
+        const limit = Math.min(100, Math.max(10, parseInt(url.searchParams.get('limit') || '50', 10)));
+        const actionFilter = url.searchParams.get('action') || 'ALL';
+        const whereSql = actionFilter && actionFilter !== 'ALL' ? 'WHERE action = ?' : '';
+        const stmt = env.DB.prepare(`SELECT * FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT ?`);
+        const { results } = actionFilter && actionFilter !== 'ALL'
+          ? await stmt.bind(actionFilter, limit).all()
+          : await stmt.bind(limit).all();
+        return jsonRes({ success: true, logs: (results || []).map(mapAuditRow) });
+      }
+
+      // -------------------------------------------------------------------
+      // 8. Stats & Analytics (Charts for Visual Overview)
+      // -------------------------------------------------------------------
+      if (path === '/api/admin/stats' && method === 'GET') {
+        const [licRow, userRow] = await Promise.all([
+          env.DB.prepare(
+            `SELECT
+              COUNT(*) AS total,
+              SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active,
+              SUM(CASE WHEN payment_status = 'UNPAID' OR status = 'PENDING' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN status = 'ACTIVE' AND package_type IN ('LIFETIME','STANDARD_LIFETIME','PRO_LIFETIME','ENTERPRISE') THEN 1 ELSE 0 END) AS lifetime,
+              SUM(CASE WHEN status = 'ACTIVE' AND has_cloud = 1 THEN 1 ELSE 0 END) AS cloud_active,
+              SUM(CASE WHEN payment_status = 'PAID' THEN amount ELSE 0 END) AS total_revenue
+            FROM licenses`
+          ).first(),
+          env.DB.prepare('SELECT COUNT(*) AS total_users, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_users FROM admins').first()
+        ]);
+
+        return jsonRes({
+          success: true,
+          stats: {
+            total: Number(licRow?.total || 0),
+            active: Number(licRow?.active || 0),
+            pending: Number(licRow?.pending || 0),
+            lifetime: Number(licRow?.lifetime || 0),
+            cloudActive: Number(licRow?.cloud_active || 0),
+            totalRevenue: Number(licRow?.total_revenue || 0),
+            totalUsers: Number(userRow?.total_users || 0),
+            activeUsers: Number(userRow?.active_users || 0)
+          }
+        });
+      }
+
+      if (path === '/api/admin/analytics' && method === 'GET') {
+        const [monthlyRes, pkgRes, cloudRow, auditsRes] = await Promise.all([
+          env.DB.prepare(
+            `SELECT
+              substr(created_at, 1, 7) AS month,
+              COUNT(*) AS orders,
+              SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_orders,
+              SUM(CASE WHEN payment_status = 'PAID' THEN amount ELSE 0 END) AS revenue
+            FROM licenses
+            GROUP BY substr(created_at, 1, 7)
+            ORDER BY month DESC
+            LIMIT 6`
+          ).all(),
+          env.DB.prepare(
+            `SELECT
+              package_type,
+              COUNT(*) AS count,
+              SUM(CASE WHEN payment_status = 'PAID' THEN amount ELSE 0 END) AS revenue
+            FROM licenses
+            GROUP BY package_type
+            ORDER BY count DESC`
+          ).all(),
+          env.DB.prepare(
+            `SELECT
+              SUM(CASE WHEN has_cloud = 1 THEN 1 ELSE 0 END) AS cloud_count,
+              SUM(CASE WHEN has_cloud = 0 THEN 1 ELSE 0 END) AS offline_count
+            FROM licenses`
+          ).first(),
+          env.DB.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 8').all()
+        ]);
+
+        // Ensure 6 months timeline even if DB is fresh
+        const monthMap = new Map();
+        for (const r of monthlyRes.results || []) {
+          monthMap.set(r.month, {
+            month: r.month,
+            orders: Number(r.orders || 0),
+            activeOrders: Number(r.active_orders || 0),
+            revenue: Number(r.revenue || 0)
+          });
+        }
+        const series = [];
+        const now = new Date();
+        for (let i = 5; i >= 0; i--) {
+          const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+          const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+          const label = `T${d.getMonth() + 1}/${String(d.getFullYear()).slice(-2)}`;
+          const found = monthMap.get(ym) || { month: ym, orders: 0, activeOrders: 0, revenue: 0 };
+          series.push({ ...found, label });
+        }
+
+        return jsonRes({
+          success: true,
+          monthlySeries: series,
+          packageBreakdown: (pkgRes.results || []).map(r => ({
+            packageType: r.package_type,
+            count: Number(r.count || 0),
+            revenue: Number(r.revenue || 0)
+          })),
+          cloudSplit: {
+            cloudCount: Number(cloudRow?.cloud_count || 0),
+            offlineCount: Number(cloudRow?.offline_count || 0)
+          },
+          recentAudits: (auditsRes.results || []).map(mapAuditRow)
+        });
+      }
+
+      // -------------------------------------------------------------------
+      // 9. Release Publishing (Admin / SuperAdmin)
+      // -------------------------------------------------------------------
       if (path === '/api/updates/publish' && method === 'POST') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Chỉ Admin / Super Admin mới có quyền phát hành phiên bản mới!' }, 403);
+        }
         const body = await request.json().catch(() => ({}));
         const { version, title, notes, download_url_setup, download_url_portable, is_critical } = body;
         if (!version || !title) {
@@ -793,11 +1218,8 @@ export default {
         const currentData = await getReleaseData(env);
         const today = new Date().toISOString().split('T')[0];
         let releaseNotes = [];
-        if (Array.isArray(notes)) {
-          releaseNotes = notes;
-        } else if (typeof notes === 'string') {
-          releaseNotes = notes.split('\n').map(s => s.trim()).filter(Boolean);
-        }
+        if (Array.isArray(notes)) releaseNotes = notes;
+        else if (typeof notes === 'string') releaseNotes = notes.split('\n').map(s => s.trim()).filter(Boolean);
         if (releaseNotes.length === 0) releaseNotes = currentData.release_notes;
 
         const cleanVer = version.trim();
@@ -823,57 +1245,36 @@ export default {
             updated_at = excluded.updated_at`
         )
           .bind(
-            cleanVer,
-            today,
-            title.trim(),
-            JSON.stringify(releaseNotes),
-            setupUrl,
-            portableUrl,
-            is_critical ? 1 : 0,
-            JSON.stringify(newHistory),
-            new Date().toISOString()
+            cleanVer, today, title.trim(), JSON.stringify(releaseNotes),
+            setupUrl, portableUrl, is_critical ? 1 : 0, JSON.stringify(newHistory), new Date().toISOString()
           )
           .run();
+
+        await recordAuditLog(env, currentUser, {
+          action: 'PUBLISH_RELEASE',
+          targetType: 'RELEASE',
+          targetId: cleanVer,
+          summary: `Phát hành phiên bản Desktop mới v${cleanVer}: ${title.trim()}`
+        });
 
         const updatedData = await getReleaseData(env);
         return jsonRes({
           success: true,
-          message: `Đã phát hành thành công phiên bản mới v${cleanVer}! Tất cả ứng dụng Desktop sẽ nhận diện được bản cập nhật này.`,
+          message: `Đã phát hành thành công phiên bản mới v${cleanVer}!`,
           release: updatedData
         });
       }
 
-      // GET /api/admin/stats
-      if (path === '/api/admin/stats' && method === 'GET') {
-        const row = await env.DB.prepare(
-          `SELECT
-            COUNT(*) AS total,
-            SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active,
-            SUM(CASE WHEN payment_status = 'UNPAID' THEN 1 ELSE 0 END) AS pending,
-            SUM(CASE WHEN status = 'ACTIVE' AND package_type IN ('LIFETIME','STANDARD_LIFETIME','PRO_LIFETIME','ENTERPRISE') THEN 1 ELSE 0 END) AS lifetime,
-            SUM(CASE WHEN payment_status = 'PAID' THEN amount ELSE 0 END) AS total_revenue
-          FROM licenses`
-        ).first();
-
-        return jsonRes({
-          success: true,
-          stats: {
-            total: Number(row?.total || 0),
-            active: Number(row?.active || 0),
-            pending: Number(row?.pending || 0),
-            lifetime: Number(row?.lifetime || 0),
-            totalRevenue: Number(row?.total_revenue || 0)
-          }
-        });
-      }
-
-      // GET /api/admin/licenses
+      // -------------------------------------------------------------------
+      // 10. License Management CRUD & Notifications
+      // -------------------------------------------------------------------
       if (path === '/api/admin/licenses' && method === 'GET') {
         const search = (url.searchParams.get('search') || '').trim();
         const statusFilter = url.searchParams.get('status') || 'ALL';
         const paymentFilter = url.searchParams.get('paymentStatus') || 'ALL';
+        const packageFilter = url.searchParams.get('packageType') || 'ALL';
         const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
-        const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '20', 10)));
+        const limit = Math.min(200, Math.max(1, parseInt(url.searchParams.get('limit') || '50', 10)));
         const offset = (page - 1) * limit;
 
         const clauses = [];
@@ -886,6 +1287,10 @@ export default {
         if (paymentFilter && paymentFilter !== 'ALL') {
           clauses.push('payment_status = ?');
           params.push(paymentFilter);
+        }
+        if (packageFilter && packageFilter !== 'ALL') {
+          clauses.push('package_type = ?');
+          params.push(packageFilter);
         }
         if (search) {
           const like = `%${search.toLowerCase()}%`;
@@ -916,8 +1321,10 @@ export default {
         });
       }
 
-      // POST /api/admin/licenses/create
       if (path === '/api/admin/licenses/create' && method === 'POST') {
+        if (!hasRole(currentUser, ['superadmin', 'admin', 'sales'])) {
+          return jsonRes({ success: false, message: 'Tài khoản Hỗ Trợ không có quyền cấp phát Key mới!' }, 403);
+        }
         const body = await request.json().catch(() => ({}));
         const { customerName, phone, email, company, machineId, packageType, edition, customExpireDate, amount, notes } = body;
 
@@ -950,35 +1357,21 @@ export default {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAID', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
-            orderCode,
-            customerName.trim(),
-            (phone || '0000000000').trim(),
-            (email || '').trim().toLowerCase(),
-            (company || '').trim(),
-            machineId.trim().toUpperCase(),
-            pkg,
-            ed,
-            hasCloud ? 1 : 0,
-            Number(amount || 0),
-            licenseKey,
-            today,
-            expireDate,
-            now,
-            notes || 'Tạo trực tiếp bởi Admin',
-            now,
-            now
+            orderCode, customerName.trim(), (phone || '0000000000').trim(),
+            (email || '').trim().toLowerCase(), (company || '').trim(),
+            machineId.trim().toUpperCase(), pkg, ed, hasCloud ? 1 : 0,
+            Number(amount || 0), licenseKey, today, expireDate, now,
+            notes || `Tạo trực tiếp bởi ${currentUser.username}`, now, now
           )
           .run();
 
-        const created = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?')
-          .bind(ins.meta.last_row_id)
-          .first();
+        const created = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(ins.meta.last_row_id).first();
         const lic = mapLicenseRow(created);
 
         await createNotification(env, ctx, {
           type: 'LICENSE_ISSUED',
           title: `Đã cấp phát License Key (${lic.orderCode})`,
-          message: `[Admin tạo trực tiếp] Đã cấp mã bản quyền cho ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''} | Gói: ${lic.packageType} (${lic.hasCloud ? 'Cloud Pro' : 'Offline'}) | Hạn: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
+          message: `[${currentUser.username} tạo trực tiếp] Cấp key cho ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''} | Gói: ${lic.packageType} (${lic.hasCloud ? 'Cloud Pro' : 'Offline'}) | Hạn: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
           orderCode: lic.orderCode,
           licenseId: lic.id,
           customerName: lic.customerName,
@@ -991,17 +1384,21 @@ export default {
           isRead: true
         });
 
+        await recordAuditLog(env, currentUser, {
+          action: 'CREATE_LICENSE',
+          targetType: 'LICENSE',
+          targetId: lic.orderCode,
+          summary: `Tạo & cấp phát Key ${lic.orderCode} cho ${lic.customerName} (${lic.packageType})`
+        });
+
         return jsonRes({ success: true, message: 'Tạo bản quyền thành công!', license: lic }, 201);
       }
 
-      // GET /api/admin/notifications
       if (path === '/api/admin/notifications' && method === 'GET') {
         const [notifRes, unreadRow, pendingRes] = await Promise.all([
           env.DB.prepare('SELECT * FROM notifications ORDER BY id DESC LIMIT 30').all(),
           env.DB.prepare('SELECT COUNT(*) AS cnt FROM notifications WHERE is_read = 0').first(),
-          env.DB.prepare(
-            `SELECT * FROM licenses WHERE status = 'PENDING' ORDER BY id DESC LIMIT 20`
-          ).all()
+          env.DB.prepare(`SELECT * FROM licenses WHERE status = 'PENDING' ORDER BY id DESC LIMIT 20`).all()
         ]);
 
         const pendingOrders = (pendingRes.results || []).map(mapLicenseRow);
@@ -1014,24 +1411,59 @@ export default {
         });
       }
 
-      // PUT /api/admin/notifications/read-all
       if (path === '/api/admin/notifications/read-all' && method === 'PUT') {
         await env.DB.prepare('UPDATE notifications SET is_read = 1 WHERE is_read = 0').run();
         return jsonRes({ success: true, message: 'Đã đánh dấu tất cả thông báo là đã đọc' });
       }
 
-      // PUT /api/admin/notifications/:id/read
       const notifReadMatch = path.match(/^\/api\/admin\/notifications\/(\d+)\/read$/);
       if (notifReadMatch && method === 'PUT') {
-        await env.DB.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?')
-          .bind(Number(notifReadMatch[1]))
-          .run();
+        await env.DB.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').bind(Number(notifReadMatch[1])).run();
         return jsonRes({ success: true });
       }
 
-      // POST /api/admin/licenses/:id/approve
+      // PUT /api/admin/licenses/:id (Edit order/customer info)
+      const licIdMatch = path.match(/^\/api\/admin\/licenses\/(\d+)$/);
+      if (licIdMatch && method === 'PUT') {
+        if (!hasRole(currentUser, ['superadmin', 'admin', 'sales'])) {
+          return jsonRes({ success: false, message: 'Bạn không có quyền chỉnh sửa đơn hàng!' }, 403);
+        }
+        const id = Number(licIdMatch[1]);
+        const row = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(id).first();
+        if (!row) return jsonRes({ success: false, message: 'Không tìm thấy bản ghi' }, 404);
+
+        const body = await request.json().catch(() => ({}));
+        const customerName = body.customerName !== undefined ? String(body.customerName).trim() : row.customer_name;
+        const company = body.company !== undefined ? String(body.company).trim() : (row.company || '');
+        const phone = body.phone !== undefined ? String(body.phone).trim() : row.phone;
+        const email = body.email !== undefined ? String(body.email).trim().toLowerCase() : (row.email || '');
+        const machineId = body.machineId !== undefined ? String(body.machineId).trim().toUpperCase() : row.machine_id;
+        const amount = body.amount !== undefined ? Number(body.amount) : Number(row.amount || 0);
+        const notes = body.notes !== undefined ? String(body.notes).trim() : (row.notes || '');
+
+        await env.DB.prepare(
+          `UPDATE licenses SET customer_name = ?, company = ?, phone = ?, email = ?, machine_id = ?, amount = ?, notes = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(customerName, company, phone, email, machineId, amount, notes, new Date().toISOString(), id)
+          .run();
+
+        const updated = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(id).first();
+        const lic = mapLicenseRow(updated);
+        await recordAuditLog(env, currentUser, {
+          action: 'UPDATE_LICENSE',
+          targetType: 'LICENSE',
+          targetId: lic.orderCode,
+          summary: `Cập nhật thông tin đơn ${lic.orderCode} (${lic.customerName})`
+        });
+        return jsonRes({ success: true, message: 'Đã cập nhật thông tin đơn hàng!', license: lic });
+      }
+
       const approveMatch = path.match(/^\/api\/admin\/licenses\/(\d+)\/approve$/);
       if (approveMatch && method === 'POST') {
+        if (!hasRole(currentUser, ['superadmin', 'admin', 'sales'])) {
+          return jsonRes({ success: false, message: 'Bạn không có quyền duyệt & cấp Key!' }, 403);
+        }
         const id = Number(approveMatch[1]);
         const row = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(id).first();
         if (!row) return jsonRes({ success: false, message: 'Không tìm thấy bản ghi đơn hàng' }, 404);
@@ -1059,11 +1491,7 @@ export default {
           .bind(hasCloud ? 1 : 0, licenseKey, today, expireDate, now, now, id)
           .run();
 
-        await env.DB.prepare(
-          `UPDATE notifications SET is_read = 1 WHERE license_id = ? AND type = 'NEW_ORDER'`
-        )
-          .bind(id)
-          .run();
+        await env.DB.prepare(`UPDATE notifications SET is_read = 1 WHERE license_id = ? AND type = 'NEW_ORDER'`).bind(id).run();
 
         const updated = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(id).first();
         const lic = mapLicenseRow(updated);
@@ -1071,7 +1499,7 @@ export default {
         await createNotification(env, ctx, {
           type: 'LICENSE_ISSUED',
           title: `Đã cấp phát License Key (${lic.orderCode})`,
-          message: `[Duyệt đơn & Cấp Key] Đã cấp mã bản quyền cho ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''} | Gói: ${lic.packageType} (${lic.hasCloud ? 'Cloud Pro' : 'Offline'}) | Hạn: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
+          message: `[${currentUser.username} duyệt đơn] Cấp key cho ${lic.customerName}${lic.company ? ` - ${lic.company}` : ''} | Gói: ${lic.packageType} (${lic.hasCloud ? 'Cloud Pro' : 'Offline'}) | Hạn: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
           orderCode: lic.orderCode,
           licenseId: lic.id,
           customerName: lic.customerName,
@@ -1084,23 +1512,27 @@ export default {
           isRead: true
         });
 
-        return jsonRes({
-          success: true,
-          message: `Đã duyệt đơn và cấp Key cho khách hàng ${lic.customerName}!`,
-          license: lic
+        await recordAuditLog(env, currentUser, {
+          action: 'APPROVE_LICENSE',
+          targetType: 'LICENSE',
+          targetId: lic.orderCode,
+          summary: `Duyệt thanh toán & cấp phát License Key cho ${lic.customerName} (${lic.packageType})`
         });
+
+        return jsonRes({ success: true, message: `Đã duyệt đơn và cấp Key cho khách hàng ${lic.customerName}!`, license: lic });
       }
 
-      // POST /api/admin/licenses/:id/revoke
       const revokeMatch = path.match(/^\/api\/admin\/licenses\/(\d+)\/revoke$/);
       if (revokeMatch && method === 'POST') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Chỉ Admin / Super Admin mới có quyền thu hồi bản quyền!' }, 403);
+        }
         const id = Number(revokeMatch[1]);
         const row = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(id).first();
         if (!row) return jsonRes({ success: false, message: 'Không tìm thấy bản ghi' }, 404);
 
-        const now = new Date().toISOString();
         await env.DB.prepare(`UPDATE licenses SET status = 'REVOKED', updated_at = ? WHERE id = ?`)
-          .bind(now, id)
+          .bind(new Date().toISOString(), id)
           .run();
 
         const updated = await env.DB.prepare('SELECT * FROM licenses WHERE id = ?').bind(id).first();
@@ -1109,7 +1541,7 @@ export default {
         await createNotification(env, ctx, {
           type: 'LICENSE_REVOKED',
           title: `Đã thu hồi License (${lic.orderCode})`,
-          message: `Đã thu hồi quyền sử dụng bản quyền của ${lic.customerName} (${lic.machineId})`,
+          message: `[${currentUser.username}] Thu hồi quyền sử dụng bản quyền của ${lic.customerName} (${lic.machineId})`,
           orderCode: lic.orderCode,
           licenseId: lic.id,
           customerName: lic.customerName,
@@ -1121,12 +1553,21 @@ export default {
           isRead: true
         });
 
+        await recordAuditLog(env, currentUser, {
+          action: 'REVOKE_LICENSE',
+          targetType: 'LICENSE',
+          targetId: lic.orderCode,
+          summary: `Thu hồi bản quyền ${lic.orderCode} của ${lic.customerName}`
+        });
+
         return jsonRes({ success: true, message: 'Đã thu hồi bản quyền này thành công', license: lic });
       }
 
-      // PUT /api/admin/licenses/:id/renew
       const renewMatch = path.match(/^\/api\/admin\/licenses\/(\d+)\/renew$/);
       if (renewMatch && method === 'PUT') {
+        if (!hasRole(currentUser, ['superadmin', 'admin', 'sales'])) {
+          return jsonRes({ success: false, message: 'Bạn không có quyền gia hạn bản quyền!' }, 403);
+        }
         const id = Number(renewMatch[1]);
         const body = await request.json().catch(() => ({}));
         const { months = 12, newPackageType } = body;
@@ -1162,7 +1603,7 @@ export default {
         await createNotification(env, ctx, {
           type: 'LICENSE_RENEWED',
           title: `Đã gia hạn License (${lic.orderCode})`,
-          message: `Gia hạn bản quyền cho ${lic.customerName} (${lic.machineId}) -> Gói ${lic.packageType}, hạn mới: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
+          message: `[${currentUser.username}] Gia hạn cho ${lic.customerName} (${lic.machineId}) -> Gói ${lic.packageType}, hạn mới: ${lic.expireDate === 'PERPETUAL' ? 'Vĩnh viễn' : lic.expireDate}`,
           orderCode: lic.orderCode,
           licenseId: lic.id,
           customerName: lic.customerName,
@@ -1175,13 +1616,31 @@ export default {
           isRead: true
         });
 
+        await recordAuditLog(env, currentUser, {
+          action: 'RENEW_LICENSE',
+          targetType: 'LICENSE',
+          targetId: lic.orderCode,
+          summary: `Gia hạn đơn ${lic.orderCode} (${lic.customerName}) -> ${lic.packageType} (${lic.expireDate})`
+        });
+
         return jsonRes({ success: true, message: 'Gia hạn bản quyền thành công!', license: lic });
       }
 
-      // DELETE /api/admin/licenses/:id
-      const delMatch = path.match(/^\/api\/admin\/licenses\/(\d+)$/);
-      if (delMatch && method === 'DELETE') {
-        await env.DB.prepare('DELETE FROM licenses WHERE id = ?').bind(Number(delMatch[1])).run();
+      if (licIdMatch && method === 'DELETE') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Chỉ Admin / Super Admin mới có quyền xóa đơn hàng!' }, 403);
+        }
+        const id = Number(licIdMatch[1]);
+        const row = await env.DB.prepare('SELECT order_code, customer_name FROM licenses WHERE id = ?').bind(id).first();
+        await env.DB.prepare('DELETE FROM licenses WHERE id = ?').bind(id).run();
+        if (row) {
+          await recordAuditLog(env, currentUser, {
+            action: 'DELETE_LICENSE',
+            targetType: 'LICENSE',
+            targetId: row.order_code,
+            summary: `Xóa vĩnh viễn đơn ${row.order_code} (${row.customer_name})`
+          });
+        }
         return jsonRes({ success: true, message: 'Đã xóa bản ghi thành công' });
       }
 
