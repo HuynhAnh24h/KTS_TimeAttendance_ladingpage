@@ -18,6 +18,15 @@ export default function AdminPage() {
     if (token) {
       setIsAdminLoggedIn(true);
     }
+
+    const handleUnauthorized = () => {
+      localStorage.removeItem('kts_admin_token');
+      setIsAdminLoggedIn(false);
+      setError('Phiên đăng nhập quản trị đã hết hạn. Vui lòng đăng nhập lại!');
+    };
+
+    window.addEventListener('kts:admin-unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('kts:admin-unauthorized', handleUnauthorized);
   }, []);
 
   const handleLoginSubmit = async (e) => {

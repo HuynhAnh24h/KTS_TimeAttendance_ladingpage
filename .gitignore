@@ -7,6 +7,12 @@ dist/
 # Environment files
 .env
 .env.local
+.dev.vars
+.dev.vars.*
+*.secrets.json
+
+# Cloudflare build & local state
+.cloudflare/
 
 # Logs
 npm-debug.log*

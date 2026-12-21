@@ -1,12 +1,16 @@
 {
   "name": "kts-timeattendance-license-portal",
   "version": "2.0.0",
-  "description": "KTS TimeAttendance - Landing Page & Online License Management System (MERN Stack on Vercel)",
+  "description": "KTS TimeAttendance - Landing Page & Online License Management System (Cloudflare Workers + D1)",
+  "type": "module",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "cf:dev": "cf dev",
+    "cf:build": "cf build",
+    "cf:deploy": "cf deploy",
     "start": "node server/server.js",
     "test": "node server/test/license.test.js"
   },
@@ -25,11 +29,13 @@
     "react-router-dom": "^7.18.5"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^5.0.0",
+    "@cloudflare/vite-plugin": "^2.2.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "autoprefixer": "^10.4.20",
+    "cf": "^1.2.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
-    "vite": "^6.0.7"
+    "vite": "^7.3.8"
   },
   "keywords": [
     "mern",

@@ -13,6 +13,17 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401 && !error?.config?.url?.includes('/admin/login')) {
+      localStorage.removeItem('kts_admin_token');
+      window.dispatchEvent(new CustomEvent('kts:admin-unauthorized'));
+    }
+    return Promise.reject(error);
+  }
+);
+
 export const licenseApi = {
   getPackages: () => api.get('/license/packages').then(r => r.data),
   orderLicense: (data) => api.post('/license/order', data).then(r => r.data),
