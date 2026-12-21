@@ -8,6 +8,8 @@ export default defineConfig({
     entrypoint,
     compatibilityDate: "2026-12-21",
     compatibilityFlags: ["nodejs_compat"],
+    workersDev: true,
+    previewUrls: true,
     assets: {
       notFoundHandling: "single-page-application",
       runWorkerFirst: ["/api/*", "/downloads/*"],
