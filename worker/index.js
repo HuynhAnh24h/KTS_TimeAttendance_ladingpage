@@ -775,6 +775,42 @@ export default {
       }
 
       // -------------------------------------------------------------------
+      // 2b. Public Contact / Consultation Lead Form -> Admin Notification
+      // -------------------------------------------------------------------
+      if (path === '/api/contact' && method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const name = String(body.name || '').trim();
+        const phone = String(body.phone || '').trim();
+        const need = String(body.need || 'Tư vấn giải pháp IT').trim();
+        const message = String(body.message || '').trim();
+
+        if (!name || !phone) {
+          return jsonRes(
+            { success: false, message: 'Vui lòng nhập họ tên và số điện thoại để chúng tôi liên hệ lại!' },
+            400
+          );
+        }
+
+        const leadCode = `LEAD${randomCode6()}`;
+        await createNotification(env, ctx, {
+          type: 'CONTACT_LEAD',
+          title: `📞 Yêu cầu tư vấn mới: ${need}`,
+          message: `Khách hàng: ${name} (${phone})\nNhu cầu: ${need}${message ? `\nChi tiết: ${message}` : ''}`,
+          orderCode: leadCode,
+          customerName: name,
+          phone,
+          packageType: need,
+          amount: 0
+        });
+
+        return jsonRes({
+          success: true,
+          leadCode,
+          message: 'Đã tiếp nhận yêu cầu tư vấn! Kỹ sư KTS Attendance sẽ liên hệ lại sớm nhất.'
+        }, 201);
+      }
+
+      // -------------------------------------------------------------------
       // 3. Public Updates Routes
       // -------------------------------------------------------------------
       if (path === '/api/updates/check' && method === 'GET') {

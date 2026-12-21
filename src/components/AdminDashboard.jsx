@@ -768,21 +768,16 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
       {/* LEFT SIDEBAR (Enterprise Dark Navigation)                         */}
       {/* ================================================================= */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-64 bg-slate-950 text-slate-200 flex flex-col border-r border-slate-800/80 transition-transform duration-200 shrink-0 ${
+        className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-64 bg-[#071C40] text-slate-200 flex flex-col border-r border-white/10 transition-transform duration-200 shrink-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        {/* Brand */}
-        <div className="px-5 h-16 flex items-center justify-between border-b border-slate-800/80">
+        {/* Brand (New Logo 1) */}
+        <div className="px-4 h-16 flex items-center justify-between border-b border-white/10">
           <div className="flex items-center gap-2.5">
-            <img src="/app_icon.png" alt="KTS" className="w-8 h-8 rounded-xl bg-white/10 p-0.5 object-contain" />
-            <div>
-              <p className="text-sm font-extrabold text-white tracking-tight leading-none">KTS Console</p>
-              <p className="text-[10px] text-emerald-400 font-semibold mt-1 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Cloudflare Edge 24/7
-              </p>
-            </div>
+            <span className="bg-white rounded-lg px-2 py-1 flex items-center">
+              <img src="/logo-ecosystem.png" alt="KTS Attendance" className="h-7 w-auto object-contain" />
+            </span>
           </div>
           <button onClick={() => setMobileNavOpen(false)} className="lg:hidden p-1 text-slate-400 hover:text-white">
             <X className="w-5 h-5" />

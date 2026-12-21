@@ -79,29 +79,21 @@ export default function AdminPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 grid grid-cols-1 lg:grid-cols-12 animate-fadeIn">
+    <div className="min-h-screen bg-[#071C40] grid grid-cols-1 lg:grid-cols-12 animate-fadeIn">
       {/* Left Enterprise Brand Panel */}
-      <div className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative overflow-hidden bg-slate-950 bg-grid-dark text-white p-12 flex-col justify-between border-r border-slate-800/80">
+      <div className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative overflow-hidden bg-[#071C40] bg-grid-dark text-white p-12 flex-col justify-between border-r border-white/10">
         {/* Ambient Glows */}
-        <div className="absolute -top-24 -left-24 w-96 h-96 bg-blue-600/20 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 right-0 w-[420px] h-[420px] bg-indigo-600/20 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute -top-24 -left-24 w-96 h-96 bg-blue-500/20 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 right-0 w-[420px] h-[420px] bg-sky-400/15 rounded-full blur-3xl pointer-events-none" />
 
         {/* Header */}
         <div className="relative z-10 flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-3 group">
+          <Link to="/" className="bg-white rounded-xl px-3 py-1.5 inline-flex items-center shadow-md hover:bg-[#F5F7FA] transition-colors">
             <img
-              src="/app_icon.png"
-              alt="KTS Logo"
-              className="w-10 h-10 rounded-xl shadow-lg shadow-blue-500/25 group-hover:scale-105 transition-transform"
+              src="/logo-ecosystem.png"
+              alt="KTS Attendance Logo"
+              className="h-9 w-auto object-contain"
             />
-            <div>
-              <span className="font-black text-base tracking-tight text-white block leading-none">
-                KTS TimeAttendance
-              </span>
-              <span className="text-[11px] text-slate-400 font-medium">
-                Enterprise License & Cloud Console
-              </span>
-            </div>
           </Link>
 
           <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] font-bold">
@@ -197,15 +189,15 @@ export default function AdminPage() {
             </Link>
           </div>
 
-          <div className="space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-blue-600/25">
-              <ShieldCheck className="w-6 h-6" />
+          <div className="space-y-3">
+            <div className="inline-flex items-center bg-white border border-[#DDE3EC] rounded-2xl px-4 py-2.5 shadow-xs">
+              <img src="/logo-kts-clock.png" alt="KTS Attendance" className="h-12 w-auto object-contain" />
             </div>
-            <h2 className="text-2xl font-black text-slate-900 tracking-tight pt-1">
+            <h2 className="text-2xl font-black text-[#0A1A33] tracking-tight pt-1">
               Đăng Nhập Quản Trị
             </h2>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              Dành cho Ban Quản Trị, Kinh Doanh và Kỹ Thuật viên được cấp tài khoản trên hệ thống KTS.
+            <p className="text-xs text-[#55627A] leading-relaxed">
+              Dành cho Ban Quản Trị, Kinh Doanh và Kỹ Thuật viên được cấp tài khoản trên hệ thống KTS Attendance.
             </p>
           </div>
 

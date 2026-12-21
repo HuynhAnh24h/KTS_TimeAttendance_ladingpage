@@ -2,14 +2,27 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --kts-bg: #F5F7FA;
+  --kts-surface: #FFFFFF;
+  --kts-ink: #0A1A33;
+  --kts-muted: #55627A;
+  --kts-line: #DDE3EC;
+  --kts-navy: #0B2B5E;
+  --kts-navy-deep: #071C40;
+  --kts-silver: #A9B0BA;
+  --kts-sky: #DCE7F7;
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
   }
   body {
     font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    color: #0f172a;
-    background-color: #f8fafc;
+    color: var(--kts-ink);
+    background-color: var(--kts-bg);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -18,11 +31,10 @@
   }
 }
 
-/* Smooth Enterprise SaaS Keyframes */
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -30,50 +42,25 @@
   }
 }
 
-@keyframes floatSlow {
-  0%, 100% {
-    transform: translateY(0px);
+@keyframes slideDownFeed {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
   }
-  50% {
-    transform: translateY(-7px);
-  }
-}
-
-@keyframes floatReverse {
-  0%, 100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(7px);
-  }
-}
-
-@keyframes pulseSoft {
-  0%, 100% {
-    opacity: 0.65;
-  }
-  50% {
-    opacity: 0.95;
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 .animate-fadeIn {
-  animation: fadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-.animate-float {
-  animation: floatSlow 5.5s ease-in-out infinite;
+.animate-slideIn {
+  animation: slideDownFeed 0.38s ease-out forwards;
 }
 
-.animate-float-reverse {
-  animation: floatReverse 6.2s ease-in-out infinite;
-}
-
-.animate-pulse-soft {
-  animation: pulseSoft 6s ease-in-out infinite;
-}
-
-/* Subtle modern SaaS background grid */
 .bg-grid-subtle {
   background-size: 36px 36px;
   background-image:
@@ -84,52 +71,19 @@
 .bg-grid-dark {
   background-size: 32px 32px;
   background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+    linear-gradient(to right, rgba(169, 176, 186, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(169, 176, 186, 0.08) 1px, transparent 1px);
 }
 
-.bg-dot-pattern {
-  background-image: radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-/* Premium Glassmorphic Card */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(226, 232, 240, 0.9);
-}
-
-.glass-panel-hover {
-  transition: all 0.28s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.glass-panel-hover:hover {
-  transform: translateY(-4px);
-  border-color: rgba(96, 165, 250, 0.8);
-  box-shadow: 0 24px 48px -18px rgba(37, 99, 235, 0.16);
-}
-
-/* Modern Bento Card */
 .bento-card {
   background: #ffffff;
-  border: 1px solid rgba(226, 232, 240, 0.9);
-  border-radius: 1.5rem;
-  transition: all 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  border: 1px solid #DDE3EC;
+  border-radius: 1rem;
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .bento-card:hover {
-  border-color: rgba(147, 197, 253, 0.85);
-  box-shadow: 0 22px 44px -14px rgba(15, 23, 42, 0.09);
-  transform: translateY(-2px);
-}
-
-/* Custom Gradient Glow */
-.glow-blue {
-  box-shadow: 0 0 64px -12px rgba(37, 99, 235, 0.28);
-}
-
-.glow-emerald {
-  box-shadow: 0 0 64px -12px rgba(16, 185, 129, 0.25);
+  border-color: #93B5E8;
+  box-shadow: 0 16px 34px -14px rgba(7, 28, 64, 0.12);
 }
 
 /* Subtle Custom Scrollbar */
@@ -148,7 +102,6 @@
   background: rgba(100, 116, 139, 0.65);
 }
 
-/* Hide scrollbar for clean horizontal scrollers */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

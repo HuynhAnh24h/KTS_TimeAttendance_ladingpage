@@ -28,7 +28,8 @@ export const licenseApi = {
   getPackages: () => api.get('/license/packages').then(r => r.data),
   orderLicense: (data) => api.post('/license/order', data).then(r => r.data),
   lookupLicense: (query) => api.get('/license/lookup', { params: { query } }).then(r => r.data),
-  checkOnline: (machineId) => api.get('/license/online-check', { params: { machine_id: machineId } }).then(r => r.data)
+  checkOnline: (machineId) => api.get('/license/online-check', { params: { machine_id: machineId } }).then(r => r.data),
+  submitContact: (data) => api.post('/contact', data).then(r => r.data)
 };
 
 export const adminApi = {

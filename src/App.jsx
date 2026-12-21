@@ -90,6 +90,7 @@ function AppContent() {
             element={
               <HomePage
                 plans={plans}
+                contact={contact}
                 onSelectPlan={handleSelectPlan}
                 onOpenLookup={() => navigate('/tra-cuu')}
               />
