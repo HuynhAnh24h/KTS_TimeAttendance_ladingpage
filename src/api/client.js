@@ -60,6 +60,7 @@ export const adminApi = {
 export const updatesApi = {
   check: (version) => api.get('/updates/check', { params: { version } }).then(r => r.data),
   getHistory: () => api.get('/updates/history').then(r => r.data),
+  verifyUrls: (data) => api.post('/updates/verify-url', data).then(r => r.data),
   publishRelease: (data) => api.post('/updates/publish', data).then(r => r.data)
 };
 

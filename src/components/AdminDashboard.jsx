@@ -225,6 +225,8 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
   // Release Center state
   const [releaseInfo, setReleaseInfo] = useState(null);
   const [publishing, setPublishing] = useState(false);
+  const [verifyingUrls, setVerifyingUrls] = useState(false);
+  const [urlHealth, setUrlHealth] = useState(null);
   const [releaseForm, setReleaseForm] = useState({
     version: '2.0.3',
     title: 'KTS TimeAttendance v2.0.3 - Bản Cập Nhật Mới',
@@ -1871,32 +1873,77 @@ export default function AdminDashboard({ onBackToHome, onLogout }) {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Link tải bộ cài Setup (.exe)</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="font-semibold text-slate-700">Link tải bộ cài Setup (.exe)</label>
+                      {urlHealth?.setup && (
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${urlHealth.setup.ok ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}`}>
+                          {urlHealth.setup.ok ? `✓ Sống${urlHealth.setup.sizeMb ? ` (${urlHealth.setup.sizeMb} MB)` : ''}` : `✗ ${urlHealth.setup.message}`}
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="url"
                       required
                       value={releaseForm.download_url_setup}
-                      onChange={e => setReleaseForm({ ...releaseForm, download_url_setup: e.target.value })}
+                      onChange={e => { setReleaseForm({ ...releaseForm, download_url_setup: e.target.value }); setUrlHealth(null); }}
                       className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-[11px]"
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Link tải bản Portable (.zip)</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="font-semibold text-slate-700">Link tải bản Portable (.zip)</label>
+                      {urlHealth?.portable && (
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${urlHealth.portable.ok ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}`}>
+                          {urlHealth.portable.ok ? `✓ Sống${urlHealth.portable.sizeMb ? ` (${urlHealth.portable.sizeMb} MB)` : ''}` : `✗ ${urlHealth.portable.message}`}
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="url"
                       required
                       value={releaseForm.download_url_portable}
-                      onChange={e => setReleaseForm({ ...releaseForm, download_url_portable: e.target.value })}
+                      onChange={e => { setReleaseForm({ ...releaseForm, download_url_portable: e.target.value }); setUrlHealth(null); }}
                       className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-[11px]"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    disabled={publishing || !isSuperOrAdmin}
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold shadow-md disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
-                  >
-                    <Send className="w-4 h-4" /> {publishing ? 'Đang phát hành...' : 'Phát Hành Ngay Lên Cloudflare D1'}
-                  </button>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      disabled={verifyingUrls || !isSuperOrAdmin}
+                      onClick={async () => {
+                        setVerifyingUrls(true);
+                        try {
+                          const res = await updatesApi.verifyUrls({
+                            download_url_setup: releaseForm.download_url_setup,
+                            download_url_portable: releaseForm.download_url_portable
+                          });
+                          if (res?.success) {
+                            setUrlHealth({ setup: res.setup, portable: res.portable });
+                            if (!res.setup?.ok && !res.portable?.ok) {
+                              showToast({ type: 'warning', title: 'Cảnh báo link tải chưa tồn tại!', message: 'Cả 2 link đều trả lỗi (404). Hãy upload file lên GitHub Releases trước khi phát hành.' });
+                            } else {
+                              showToast({ type: 'success', title: 'Kiểm tra link hoàn tất!', message: 'Link tải hợp lệ và sẵn sàng phục vụ cập nhật 1-Click.' });
+                            }
+                          }
+                        } catch (err) {
+                          showToast({ type: 'error', title: 'Lỗi kiểm tra link', message: err.response?.data?.message || err.message });
+                        } finally {
+                          setVerifyingUrls(false);
+                        }
+                      }}
+                      className="sm:w-auto px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${verifyingUrls ? 'animate-spin' : ''}`} />
+                      <span>{verifyingUrls ? 'Đang kiểm tra...' : 'Kiểm Tra Link Tải'}</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={publishing || !isSuperOrAdmin}
+                      className="flex-1 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold shadow-md disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      <Send className="w-4 h-4" /> {publishing ? 'Đang phát hành...' : 'Phát Hành Ngay Lên Cloudflare D1'}
+                    </button>
+                  </div>
                 </form>
               </div>
 

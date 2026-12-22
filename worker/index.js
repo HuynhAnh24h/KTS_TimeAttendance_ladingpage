@@ -1239,8 +1239,43 @@ export default {
       }
 
       // -------------------------------------------------------------------
-      // 9. Release Publishing (Admin / SuperAdmin)
+      // 9. Release Publishing & URL Health Check (Admin / SuperAdmin)
       // -------------------------------------------------------------------
+      if (path === '/api/updates/verify-url' && method === 'POST') {
+        if (!hasRole(currentUser, ['superadmin', 'admin'])) {
+          return jsonRes({ success: false, message: 'Không có quyền kiểm tra link phát hành' }, 403);
+        }
+        const body = await request.json().catch(() => ({}));
+        const probe = async (targetUrl) => {
+          if (!targetUrl || !String(targetUrl).startsWith('http')) {
+            return { ok: false, status: 0, sizeMb: null, message: 'Link không hợp lệ' };
+          }
+          try {
+            const resp = await fetch(targetUrl, {
+              method: 'HEAD',
+              redirect: 'follow',
+              headers: { 'User-Agent': 'KTS-Release-Verifier/2.1' }
+            });
+            const cl = Number(resp.headers.get('content-length') || 0);
+            const ok = resp.status >= 200 && resp.status < 300;
+            return {
+              ok,
+              status: resp.status,
+              sizeMb: cl > 0 ? Math.round((cl / (1024 * 1024)) * 100) / 100 : null,
+              message: ok ? 'Link tải hoạt động bình thường' : `Lỗi HTTP ${resp.status}`
+            };
+          } catch (err) {
+            return { ok: false, status: 0, sizeMb: null, message: err.message };
+          }
+        };
+
+        const [setup, portable] = await Promise.all([
+          probe(body.download_url_setup),
+          probe(body.download_url_portable)
+        ]);
+        return jsonRes({ success: true, setup, portable });
+      }
+
       if (path === '/api/updates/publish' && method === 'POST') {
         if (!hasRole(currentUser, ['superadmin', 'admin'])) {
           return jsonRes({ success: false, message: 'Chỉ Admin / Super Admin mới có quyền phát hành phiên bản mới!' }, 403);
